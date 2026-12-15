@@ -1,10 +1,8 @@
 import type { PanelForgeChange, PanelProps, PanelTaskBoard, PanelTaskRow } from "@infinitary/contracts";
-import { Button, Disclosure, Empty, Input, MicroLabel, Row } from "@infinitary/ui";
+import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch } from "@infinitary/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collectBridge,
-  compileKeyPattern,
-  DEFAULT_KEY_PATTERN,
   factsFromReads,
   githubReadPath,
   githubReadsNeeded,
@@ -12,6 +10,7 @@ import {
   needsAttention,
   attentionSummary,
   parseGatewayAnswer,
+  pullsInScope,
   pullsToRead,
   readUnexposedPullFacts,
   rowDetail,
@@ -21,9 +20,25 @@ import {
   type BridgeRow,
   type BridgeTask,
   type PullFacts,
-} from "./bridge";
-
-const PATTERN_KEY = "keyPattern";
+} from "./bridge.ts";
+import {
+  SIGNAL_LABEL,
+  SETTINGS_KEY,
+  coversAll,
+  defaultSettings,
+  moveSignal,
+  parseSettings,
+  scopeOn,
+  setCoverAll,
+  setIncludeDrafts,
+  setReviewWaitHours,
+  setSignal,
+  settingsChanged,
+  toggleScope,
+  toStore,
+  type ScopeChoice,
+  type TrackerSettings,
+} from "./settings.ts";
 
 /**
  * A tap opens the task the way a Tasks row does. A waiting card comes
@@ -48,7 +63,6 @@ function adaptTask(task: PanelTaskRow): BridgeTask {
     createdAt: task.createdAt,
     branch: task.repo?.branch ?? null,
     repoName: task.repo?.name ?? null,
-    tags: (task.tags ?? []).map((tag) => tag.name),
     waitingCardId: task.waitingCardId,
   };
 }
@@ -77,7 +91,7 @@ function shaOf(body: unknown): string | null {
 function toneLabel(row: BridgeRow): string {
   const tone = rowTone(row);
   if (tone === "danger") return "Checks failing";
-  if (tone === "warn") return row.reasons[0]?.code === "jira-out-of-sync" ? "Jira out of sync" : "Changes requested";
+  if (tone === "warn") return "Changes requested";
   if (tone === "captain") return "Waiting on review";
   if (tone === "busy") return "Checks pending";
   if (tone === "ok") return "Checks passed";
@@ -100,14 +114,157 @@ function LinkText({ href, label }: { href: string; label: string }) {
   );
 }
 
+function Gear() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" />
+    </svg>
+  );
+}
+
+function scopeChoices(board: PanelTaskBoard, changes: PanelForgeChange[]): ScopeChoice[] {
+  const projects: ScopeChoice[] = board.projects.map((project) => ({
+    kind: "project",
+    id: project.id,
+    label: project.repo?.name ? `${project.name} (${project.repo.name})` : project.name,
+  }));
+  const repos: ScopeChoice[] = [];
+  const seen = new Set<string>();
+  const addRepo = (id: string) => {
+    const key = id.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    repos.push({ kind: "repo", id, label: id });
+  };
+  for (const task of board.tasks) {
+    if (task.repo?.name) addRepo(task.repo.name);
+  }
+  for (const change of changes) addRepo(change.project);
+  return [...projects, ...repos];
+}
+
+function SettingsView({
+  settings,
+  visible,
+  onChange,
+  onClose,
+}: {
+  settings: TrackerSettings;
+  visible: ScopeChoice[];
+  onChange: (next: TrackerSettings) => void;
+  onClose: () => void;
+}) {
+  const projects = visible.filter((choice) => choice.kind === "project");
+  const repos = visible.filter((choice) => choice.kind === "repo");
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <MicroLabel>Settings</MicroLabel>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          Done
+        </Button>
+      </div>
+      <MicroLabel>Needs you</MicroLabel>
+      {settings.rank.map((signal) => (
+        <Switch
+          key={signal}
+          label={SIGNAL_LABEL[signal]}
+          checked={settings.signals[signal]}
+          onChange={(on) => onChange(setSignal(settings, signal, on))}
+        />
+      ))}
+      <MicroLabel>Review wait, hours</MicroLabel>
+      <Input
+        mono
+        type="number"
+        aria-label="Review wait in hours"
+        value={String(settings.reviewWaitHours)}
+        onChange={(event) => {
+          const hours = Number(event.target.value);
+          if (Number.isFinite(hours)) onChange(setReviewWaitHours(settings, hours));
+        }}
+      />
+      <MicroLabel>Rank</MicroLabel>
+      {settings.rank.map((signal, index) => (
+        <div key={signal} style={{ display: "flex", alignItems: "center", gap: 8, padding: "2px 6px" }}>
+          <span style={{ flex: 1, fontSize: "var(--text-sm)", color: "var(--fg-2)" }}>{SIGNAL_LABEL[signal]}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            off={index === 0}
+            note={index === 0 ? "Already first" : "Move up"}
+            onClick={() => onChange(moveSignal(settings, signal, -1))}
+          >
+            Up
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            off={index === settings.rank.length - 1}
+            note={index === settings.rank.length - 1 ? "Already last" : "Move down"}
+            onClick={() => onChange(moveSignal(settings, signal, 1))}
+          >
+            Down
+          </Button>
+        </div>
+      ))}
+      <MicroLabel>Coverage</MicroLabel>
+      <Switch
+        label="All projects and repositories"
+        checked={coversAll(settings)}
+        onChange={(on) => onChange(setCoverAll(settings, on, visible))}
+      />
+      {coversAll(settings) ? null : (
+        <div>
+          {projects.map((choice) => (
+            <Switch
+              key={`project-${choice.id}`}
+              label={choice.label}
+              checked={scopeOn(settings, choice)}
+              onChange={(on) => onChange(toggleScope(settings, choice, on, visible))}
+            />
+          ))}
+          {repos.map((choice) => (
+            <Switch
+              key={`repo-${choice.id}`}
+              label={choice.label}
+              checked={scopeOn(settings, choice)}
+              onChange={(on) => onChange(toggleScope(settings, choice, on, visible))}
+            />
+          ))}
+          {visible.length === 0 ? <Empty>No project is on the board yet</Empty> : null}
+        </div>
+      )}
+      <Switch
+        label="Include draft pull requests"
+        checked={settings.includeDrafts}
+        onChange={(on) => onChange(setIncludeDrafts(settings, on))}
+      />
+      <Button variant="secondary" size="sm" onClick={() => onChange(defaultSettings())}>
+        Reset to defaults
+      </Button>
+    </div>
+  );
+}
+
 export default function Panel({ reads, rail, point, asks, view, store, integrations }: PanelProps) {
   const [board, setBoard] = useState<PanelTaskBoard | null>(null);
   const [changes, setChanges] = useState<PanelForgeChange[] | null>(null);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [reachable, setReachable] = useState(true);
-  const [pattern, setPattern] = useState(DEFAULT_KEY_PATTERN);
-  const [draftPattern, setDraftPattern] = useState(DEFAULT_KEY_PATTERN);
-  const [patternNote, setPatternNote] = useState<string | null>(null);
+  const [settings, setSettings] = useState<TrackerSettings>(defaultSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [pieces, setPieces] = useState<
     Record<string, { pullBody?: unknown; reviewsBody?: unknown; checksBody?: unknown }>
   >({});
@@ -115,6 +272,8 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
   const [retry, setRetry] = useState(0);
   const integrationsRef = useRef(integrations);
   integrationsRef.current = integrations;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   useEffect(() => reads.subscribe("tasks.board", (next) => {
     setBoard(next);
@@ -128,24 +287,32 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
 
   useEffect(() => {
     let gone = false;
-    void store.get(PATTERN_KEY).then((value) => {
-      if (gone || typeof value !== "string") return;
-      const compiled = compileKeyPattern(value);
-      setPattern(compiled.source);
-      setDraftPattern(value.trim() || compiled.source);
-      setPatternNote(compiled.usedDefault ? "That pattern was unusable. The ABC-123 pattern is in use." : null);
+    void store.get(SETTINGS_KEY).then((value) => {
+      if (gone) return;
+      const parsed = parseSettings(value);
+      setSettings(parsed);
+      if (settingsChanged(value, parsed)) void store.set(SETTINGS_KEY, toStore(parsed));
     });
     return () => {
       gone = true;
     };
   }, [store]);
 
+  const save = (next: TrackerSettings) => {
+    const parsed = parseSettings(next);
+    setSettings(parsed);
+    void store.set(SETTINGS_KEY, toStore(parsed));
+  };
+
   const adapted = useMemo(() => {
     if (!board || !changes) return null;
     const host = new Map<string, Partial<PullFacts> | null>();
     const pulls = changes.map((change) => {
       const adaptedPull = adaptPull(change);
-      host.set(`${adaptedPull.pull.host.toLowerCase()}/${adaptedPull.pull.project}#${adaptedPull.pull.number}`, adaptedPull.hostFacts);
+      host.set(
+        `${adaptedPull.pull.host.toLowerCase()}/${adaptedPull.pull.project}#${adaptedPull.pull.number}`,
+        adaptedPull.hostFacts,
+      );
       return adaptedPull.pull;
     });
     return {
@@ -161,22 +328,20 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     if (!adapted) return map;
     for (const pull of adapted.pulls) {
       const id = `${pull.host.toLowerCase()}/${pull.project}#${pull.number}`;
-      map.set(
-        id,
-        factsFromReads({
-          host: adapted.host.get(id) ?? null,
-          ...pieces[id],
-        }),
-      );
+      map.set(id, factsFromReads({ host: adapted.host.get(id) ?? null, ...pieces[id] }));
     }
     return map;
   }, [adapted, pieces]);
 
   const rows = useMemo(
-    () => (adapted ? collectBridge(adapted, { pattern, facts }) : null),
-    [adapted, pattern, facts],
+    () => (adapted ? collectBridge(adapted, { settings, facts }) : null),
+    [adapted, settings, facts],
   );
   const attention = useMemo(() => (rows ? needsAttention(rows) : []), [rows]);
+  const visible = useMemo(
+    () => (board && changes ? scopeChoices(board, changes) : []),
+    [board, changes],
+  );
 
   useEffect(() => {
     if (!rail) return;
@@ -187,7 +352,7 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     }
     const summary = attentionSummary(attention.length);
     rail.summarize([{ text: summary.text, strong: summary.strong }]);
-    rail.refuse("open-next", rows.length === 0 ? "No live task" : null);
+    rail.refuse("open-next", rows.length === 0 ? "No pull request in view" : null);
   }, [rail, rows, attention.length]);
 
   useEffect(() => asks.subscribe((button) => {
@@ -198,17 +363,18 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
 
   const readKey = useMemo(() => {
     if (!adapted) return "";
-    return adapted.pulls
-      .map((pull) => `${pull.host}/${pull.project}#${pull.number}@${pull.updatedAt ?? ""}:${pull.checks}`)
+    const pulls = pullsInScope(adapted.pulls, settings);
+    return pulls
+      .map((pull) => `${pull.host}/${pull.project}#${pull.number}@${pull.updatedAt ?? ""}:${pull.checks}:${pull.draft}`)
       .join("|");
-  }, [adapted]);
+  }, [adapted, settings]);
 
   useEffect(() => {
     if (!adapted) return;
-    const matched = new Set(
-      (rows ?? []).flatMap((row) => (row.pull ? [row.pull.id] : [])),
-    );
-    const wanted = pullsToRead(adapted.pulls, matched, facts);
+    const currentSettings = settingsRef.current;
+    const pulls = pullsInScope(adapted.pulls, currentSettings);
+    const matched = new Set((rows ?? []).flatMap((row) => (row.pull ? [row.pull.id] : [])));
+    const wanted = pullsToRead(pulls, matched, facts);
     if (wanted.length === 0) return;
     let gone = false;
     void (async () => {
@@ -258,40 +424,31 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     return () => {
       gone = true;
     };
-    // The facts map is derived from pieces. Retry and the pull list start a pass.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readKey, retry]);
+  }, [readKey, retry, adapted, facts, rows]);
 
-  const savePattern = () => {
-    const compiled = compileKeyPattern(draftPattern);
-    setPattern(compiled.source);
-    setPatternNote(
-      compiled.usedDefault
-        ? "That pattern was unusable. The ABC-123 pattern is in use."
-        : compiled.source === DEFAULT_KEY_PATTERN
-          ? null
-          : "Using your pattern.",
-    );
-    void store.set(PATTERN_KEY, compiled.usedDefault ? DEFAULT_KEY_PATTERN : compiled.source);
-  };
+  if (!rows || !adapted || !board || !changes) return <Empty>Reading the board</Empty>;
 
-  if (!rows || !adapted) return <Empty>Reading the board</Empty>;
+  if (settingsOpen) {
+    return <SettingsView settings={settings} visible={visible} onChange={save} onClose={() => setSettingsOpen(false)} />;
+  }
 
   const openNext = attention[0] ?? rows[0];
 
   return (
     <div>
-      <MicroLabel count={attention.length}>Needs you</MicroLabel>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <MicroLabel count={attention.length}>Needs you</MicroLabel>
+        <IconButton label="Settings" onClick={() => setSettingsOpen(true)}>
+          <Gear />
+        </IconButton>
+      </div>
       {signedIn === false ? <Empty>No GitHub sign-in. Open pull requests stay empty until you sign in.</Empty> : null}
       {signedIn !== false && !reachable ? (
         <Empty>A host could not be read. Open pull requests stay empty until it can.</Empty>
       ) : null}
-      {rows.some((row) => row.jira) ? (
-        <Empty>Jira keys are matched here. Status, assignee, and sprint are not read: Infinitary has no Jira connection.</Empty>
-      ) : null}
       {githubNote ? <Empty>{githubNote}</Empty> : null}
       {rows.length === 0 ? (
-        <Empty>No live task</Empty>
+        <Empty>No pull request in view</Empty>
       ) : (
         rows.map((row) => (
           <div key={row.taskId}>
@@ -308,15 +465,9 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
                 void openRow(point, row);
               }}
             />
-            {row.pull || row.jira ? (
+            {row.pull ? (
               <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
-                {row.pull ? <LinkText href={row.pull.url} label={row.pull.label} /> : null}
-                {row.jira?.url ? <LinkText href={row.jira.url} label={row.jira.key} /> : null}
-                {row.jira && !row.jira.url ? (
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--fg-3)" }}>
-                    {row.jira.key}
-                  </span>
-                ) : null}
+                <LinkText href={row.pull.url} label={row.pull.label} />
               </div>
             ) : null}
           </div>
@@ -327,20 +478,6 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
           Read GitHub again
         </Button>
       ) : null}
-      <Disclosure label="Key pattern">
-        <Input
-          mono
-          size="md"
-          value={draftPattern}
-          aria-label="Jira key pattern"
-          onChange={(event) => setDraftPattern(event.target.value)}
-          onSend={savePattern}
-        />
-        <Button variant="secondary" size="sm" onClick={savePattern}>
-          Use pattern
-        </Button>
-        {patternNote ? <Empty>{patternNote}</Empty> : null}
-      </Disclosure>
       {openNext ? (
         <Button variant="ghost" size="sm" onClick={() => void openRow(point, openNext)}>
           Open next

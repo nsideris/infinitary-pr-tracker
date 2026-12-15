@@ -11,7 +11,7 @@ const rgb = /\brgb(?:a)?\s*\(/;
 const files = [];
 async function walk(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+    if (entry.name === "node_modules" || entry.name === "package-lock.json" || entry.name.startsWith(".")) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) await walk(path);
     else if (/\.(tsx?|json|css|mjs)$/.test(entry.name)) files.push(path);

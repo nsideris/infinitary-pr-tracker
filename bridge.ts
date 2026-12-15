@@ -1,5 +1,5 @@
 /**
- * Attention ranking and Jira-key matching for GitHub & Jira Bridge.
+ * Attention ranking for PR Tracker.
  *
  * Grounded in Infinitary (infinitary-labs/infinitary-apps):
  * - Live work is a task whose status is `open` or `active`. `done` and
@@ -22,33 +22,23 @@
  * - Check names, when the host has not put them on the row, come from
  *   GitHub check runs. Red states match `isRedCheckState` in
  *   `src/shared/checkSnapshot.ts`.
- * - Integration kinds are github, gitlab, github-enterprise, bitbucket,
- *   google, mcp, inbox, and stand-in (`integrationKindSchema`). There is
- *   no Jira kind. An issue's status, assignee, sprint, and fix version
- *   are accepted only when a caller already holds them. This file does
- *   not fetch them.
+ *
+ * Which of those signals count, how long a review must wait, which
+ * projects and repositories are in, whether drafts are in, and the rank
+ * order all come from `TrackerSettings`.
  */
 
-/** One urgency step is not used. Attention is ordered by kind. */
-export const ATTENTION_WEIGHT = {
-  "failing-ci": 400,
-  "changes-requested": 300,
-  "review-waiting": 200,
-  "jira-out-of-sync": 100,
-} as const;
+import {
+  defaultSettings,
+  projectCovered,
+  repoCovered,
+  reviewWaitMs,
+  signalWeight,
+  type Signal,
+  type TrackerSettings,
+} from "./settings.ts";
 
-export type AttentionCode = keyof typeof ATTENTION_WEIGHT;
-
-/** A pull request still waiting on review after this is "for long". A panel choice, not a host fact. */
-export const REVIEW_WAIT_MS = 24 * 60 * 60 * 1000;
-
-/** Status words treated as a finished Jira issue. A panel choice, not a Jira catalog. */
-export const DEFAULT_DONE_STATUSES = ["done", "closed", "resolved", "complete"] as const;
-
-/** A key shaped like ABC-123. The task's own key is never one of these. */
-export const DEFAULT_KEY_PATTERN = "[A-Z][A-Z0-9]+-\\d+";
-
-const PATTERN_MAX = 80;
+export type AttentionCode = Signal;
 const PROJECT = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-fA-F]{7,64}$/;
 const GITHUB_HOST = "github.com";
@@ -74,7 +64,6 @@ export type BridgeTask = {
   createdAt: number;
   branch: string | null;
   repoName: string | null;
-  tags: string[];
   waitingCardId: string | null;
 };
 
@@ -118,16 +107,6 @@ export type PullFacts = {
   pullNamed: boolean;
 };
 
-/** A Jira issue the caller already has. This module never fetches one. */
-export type JiraSnapshot = {
-  key: string;
-  status: string | null;
-  assignee: string | null;
-  sprint: string | null;
-  fixVersions: readonly string[];
-  url: string | null;
-};
-
 export type AttentionReason = { code: AttentionCode; text: string };
 
 export type BridgeRow = {
@@ -156,17 +135,6 @@ export type BridgeRow = {
     pendingChecks: string[];
     merged: boolean;
   };
-  jira: null | {
-    keys: string[];
-    key: string;
-    status: string | null;
-    assignee: string | null;
-    sprint: string | null;
-    fixVersions: string[];
-    url: string | null;
-    /** True when the key was matched and no issue snapshot was supplied. */
-    unread: boolean;
-  };
 };
 
 export type BridgeBoard = {
@@ -176,12 +144,9 @@ export type BridgeBoard = {
 };
 
 export type CollectOptions = {
-  pattern?: string | null;
   now?: number;
   facts?: ReadonlyMap<string, PullFacts>;
-  issues?: readonly JiraSnapshot[];
-  doneStatuses?: readonly string[];
-  reviewWaitMs?: number;
+  settings?: TrackerSettings;
 };
 
 export function emptyFacts(): PullFacts {
@@ -208,72 +173,6 @@ export function isLive(status: string): boolean {
   return status === "open" || status === "active";
 }
 
-export function compileKeyPattern(source: string | null | undefined): {
-  source: string;
-  usedDefault: boolean;
-} {
-  const trimmed = source?.trim() ?? "";
-  if (trimmed.length === 0 || trimmed.length > PATTERN_MAX) {
-    return { source: DEFAULT_KEY_PATTERN, usedDefault: trimmed.length > 0 };
-  }
-  try {
-    new RegExp(trimmed);
-  } catch {
-    return { source: DEFAULT_KEY_PATTERN, usedDefault: true };
-  }
-  if (/\\[1-9]/.test(trimmed) || trimmed.includes("(?") || nestedRepeat(trimmed)) {
-    return { source: DEFAULT_KEY_PATTERN, usedDefault: true };
-  }
-  return { source: trimmed, usedDefault: false };
-}
-
-function nestedRepeat(source: string): boolean {
-  return /[+*]\)[+*{]/.test(source) || /\([^)]*[+*][^)]*\)[+*{]/.test(source);
-}
-
-export function findKeys(text: string, patternSource: string): string[] {
-  const { source } = compileKeyPattern(patternSource);
-  let pattern: RegExp;
-  try {
-    pattern = new RegExp(source, "g");
-  } catch {
-    return [];
-  }
-  const found: string[] = [];
-  for (const match of text.matchAll(pattern)) {
-    const key = match[0];
-    if (!key || found.includes(key)) continue;
-    const index = match.index ?? 0;
-    const before = index === 0 ? "" : text[index - 1];
-    const after = text[index + key.length] ?? "";
-    if (before && /[A-Za-z0-9]/.test(before)) continue;
-    if (/[A-Za-z0-9]/.test(after)) continue;
-    found.push(key);
-  }
-  return found;
-}
-
-/**
- * Keys in title, then tags, then branch, then the pull request title.
- * The task's own key is left out: Infinitary keys share this shape.
- */
-export function jiraKeysFor(
-  task: Pick<BridgeTask, "key" | "title" | "tags" | "branch">,
-  pullTitle: string | null,
-  patternSource: string,
-): string[] {
-  const texts = [task.title, ...task.tags, task.branch ?? "", pullTitle ?? ""];
-  const found: string[] = [];
-  const own = task.key.toLowerCase();
-  for (const text of texts) {
-    for (const key of findKeys(text, patternSource)) {
-      if (key.toLowerCase() === own || found.includes(key)) continue;
-      found.push(key);
-    }
-  }
-  return found;
-}
-
 export function reposAlign(task: Pick<BridgeTask, "repoName">, pull: Pick<BridgePull, "project">): boolean {
   const name = task.repoName?.trim().toLowerCase() ?? "";
   if (!name) return true;
@@ -281,12 +180,7 @@ export function reposAlign(task: Pick<BridgeTask, "repoName">, pull: Pick<Bridge
   return project === name || project.endsWith(`/${name}`);
 }
 
-export function matchScore(
-  task: BridgeTask,
-  pull: BridgePull,
-  headBranch: string | null,
-  jiraKeys: readonly string[],
-): number {
+export function matchScore(task: BridgeTask, pull: BridgePull, headBranch: string | null): number {
   if (!reposAlign(task, pull)) return 0;
   let score = 0;
   const title = pull.title.toLowerCase();
@@ -298,9 +192,6 @@ export function matchScore(
   const number = `#${pull.number}`;
   const label = pull.label.trim();
   if (task.title.includes(number) || (label.length > 0 && task.title.includes(label))) score += 60;
-  for (const jira of jiraKeys) {
-    if (title.includes(jira.toLowerCase())) score += 70;
-  }
   return score;
 }
 
@@ -310,14 +201,12 @@ export function assignPulls(
   tasks: readonly BridgeTask[],
   pulls: readonly BridgePull[],
   facts: ReadonlyMap<string, PullFacts>,
-  patternSource: string,
 ): Map<string, BridgePull> {
   const ranked: Assignment[] = [];
   for (const task of tasks) {
-    const earlyKeys = jiraKeysFor(task, null, patternSource);
     for (const pull of pulls) {
       const head = facts.get(pullId(pull))?.headBranch ?? null;
-      const score = matchScore(task, pull, head, earlyKeys);
+      const score = matchScore(task, pull, head);
       if (score > 0) ranked.push({ taskId: task.id, pull, score });
     }
   }
@@ -650,26 +539,6 @@ export function githubReadsNeeded(pull: BridgePull, facts: PullFacts | undefined
   return needs;
 }
 
-export function isDoneStatus(status: string | null, doneStatuses: readonly string[]): boolean {
-  if (!status) return false;
-  const folded = status.trim().toLowerCase();
-  return doneStatuses.some((done) => done.trim().toLowerCase() === folded);
-}
-
-export function jiraDrift(
-  taskStatus: string,
-  merged: boolean,
-  issue: JiraSnapshot | null,
-  doneStatuses: readonly string[],
-): string[] {
-  if (!issue || !issue.status) return [];
-  if (isDoneStatus(issue.status, doneStatuses)) return [];
-  const lines: string[] = [];
-  if (taskStatus === "done") lines.push(`Task is done and ${issue.key} is still ${issue.status}`);
-  if (merged) lines.push(`Pull request is merged and ${issue.key} is still ${issue.status}`);
-  return lines;
-}
-
 function ageMs(updatedAt: string | null, now: number): number | null {
   if (!updatedAt) return null;
   const at = Date.parse(updatedAt);
@@ -703,21 +572,19 @@ export function attentionFor(input: {
   merged: boolean;
   updatedAt: string | null;
   now: number;
-  reviewWaitMs: number;
-  taskStatus: string;
-  issue: JiraSnapshot | null;
-  doneStatuses: readonly string[];
+  settings: TrackerSettings;
 }): AttentionReason[] {
   const reasons: AttentionReason[] = [];
+  const enabled = input.settings.signals;
   const failing = input.checks === "failed" || input.failingChecks.length > 0;
-  if (failing && input.checks !== "passed") {
+  if (enabled["failing-ci"] && failing && input.checks !== "passed") {
     const names = nameList(input.failingChecks);
     reasons.push({
       code: "failing-ci",
       text: names ? `Checks are failing: ${names}` : "Checks are failing",
     });
   }
-  if (!input.merged && input.review.state === "changes-requested") {
+  if (enabled["changes-requested"] && !input.merged && input.review.state === "changes-requested") {
     const who = whoWords(input.review.who);
     reasons.push({
       code: "changes-requested",
@@ -726,11 +593,12 @@ export function attentionFor(input: {
   }
   const age = ageMs(input.updatedAt, input.now);
   if (
+    enabled["review-waiting"] &&
     !input.merged &&
     !input.draft &&
     input.review.state === "review-requested" &&
     age !== null &&
-    age >= input.reviewWaitMs
+    age >= reviewWaitMs(input.settings)
   ) {
     const who = whoWords(input.review.who);
     reasons.push({
@@ -740,10 +608,9 @@ export function attentionFor(input: {
         : `Review requested for ${ageWords(age)}`,
     });
   }
-  for (const text of jiraDrift(input.taskStatus, input.merged, input.issue, input.doneStatuses)) {
-    reasons.push({ code: "jira-out-of-sync", text });
-  }
-  return reasons;
+  return reasons.sort(
+    (a, b) => signalWeight(input.settings.rank, b.code) - signalWeight(input.settings.rank, a.code),
+  );
 }
 
 function nameList(names: readonly string[]): string {
@@ -752,35 +619,39 @@ function nameList(names: readonly string[]): string {
   return `${names.slice(0, 3).join(", ")}, and ${names.length - 3} more`;
 }
 
-function scoreOf(reasons: readonly AttentionReason[]): number {
-  return reasons.reduce((best, reason) => Math.max(best, ATTENTION_WEIGHT[reason.code]), 0);
+function scoreOf(reasons: readonly AttentionReason[], rank: readonly Signal[]): number {
+  return reasons.reduce((best, reason) => Math.max(best, signalWeight(rank, reason.code)), 0);
 }
 
-function issueFor(keys: readonly string[], issues: readonly JiraSnapshot[]): JiraSnapshot | null {
-  for (const key of keys) {
-    const found = issues.find((issue) => issue.key.toLowerCase() === key.toLowerCase());
-    if (found) return found;
-  }
-  return null;
+function taskInScope(task: BridgeTask, pull: BridgePull | null, settings: TrackerSettings): boolean {
+  if (!projectCovered(task.projectId, settings.projects)) return false;
+  if (settings.repos === null) return true;
+  return repoCovered(task.repoName, settings.repos) || repoCovered(pull?.project ?? null, settings.repos);
+}
+
+export function pullsInScope(pulls: readonly BridgePull[], settings: TrackerSettings): BridgePull[] {
+  return pulls.filter((pull) => {
+    if (!settings.includeDrafts && pull.draft) return false;
+    return settings.repos === null || repoCovered(pull.project, settings.repos);
+  });
 }
 
 export function collectBridge(board: BridgeBoard, options: CollectOptions = {}): BridgeRow[] {
-  const pattern = compileKeyPattern(options.pattern).source;
+  const settings = options.settings ?? defaultSettings();
   const now = options.now ?? Date.now();
   const facts = options.facts ?? new Map<string, PullFacts>();
-  const issues = options.issues ?? [];
-  const doneStatuses = options.doneStatuses ?? DEFAULT_DONE_STATUSES;
-  const reviewWaitMs = options.reviewWaitMs ?? REVIEW_WAIT_MS;
   const names = new Map(board.projects.map((project) => [project.id, project.name]));
-  const assigned = assignPulls(board.tasks, board.pulls, facts, pattern);
+  const tasks = board.tasks.filter(
+    (task) => task.status !== "dropped" && projectCovered(task.projectId, settings.projects),
+  );
+  const pulls = pullsInScope(board.pulls, settings);
+  const assigned = assignPulls(tasks, pulls, facts);
   const rows: BridgeRow[] = [];
-  for (const task of board.tasks) {
-    if (task.status === "dropped") continue;
+  for (const task of tasks) {
     const pull = assigned.get(task.id) ?? null;
+    if (!taskInScope(task, pull, settings)) continue;
     const fact = pull ? (facts.get(pullId(pull)) ?? emptyFacts()) : emptyFacts();
-    const keys = jiraKeysFor(task, pull?.title ?? null, pattern);
-    if (!isLive(task.status) && !(task.status === "done" && (pull || keys.length > 0))) continue;
-    const issue = issueFor(keys, issues);
+    if (!isLive(task.status) && !(task.status === "done" && pull)) continue;
     const reasons = pull
       ? attentionFor({
           checks: pull.checks,
@@ -790,24 +661,9 @@ export function collectBridge(board: BridgeBoard, options: CollectOptions = {}):
           merged: fact.merged,
           updatedAt: pull.updatedAt,
           now,
-          reviewWaitMs,
-          taskStatus: task.status,
-          issue,
-          doneStatuses,
+          settings,
         })
-      : attentionFor({
-          checks: "none",
-          failingChecks: [],
-          review: { state: "unknown", who: [] },
-          draft: false,
-          merged: false,
-          updatedAt: null,
-          now,
-          reviewWaitMs,
-          taskStatus: task.status,
-          issue,
-          doneStatuses,
-        });
+      : [];
     const updatedAt = pull?.updatedAt ? Date.parse(pull.updatedAt) : task.updatedAt;
     rows.push({
       taskId: task.id,
@@ -816,7 +672,7 @@ export function collectBridge(board: BridgeBoard, options: CollectOptions = {}):
       title: task.title,
       projectName: names.get(task.projectId) ?? task.projectId,
       status: task.status,
-      score: scoreOf(reasons),
+      score: scoreOf(reasons, settings.rank),
       reasons,
       updatedAt: Number.isNaN(updatedAt) ? task.updatedAt : updatedAt,
       pull: pull
@@ -837,19 +693,6 @@ export function collectBridge(board: BridgeBoard, options: CollectOptions = {}):
             merged: fact.merged,
           }
         : null,
-      jira:
-        keys.length === 0
-          ? null
-          : {
-              keys,
-              key: issue?.key ?? keys[0] ?? "",
-              status: issue?.status ?? null,
-              assignee: issue?.assignee ?? null,
-              sprint: issue?.sprint ?? null,
-              fixVersions: issue ? [...issue.fixVersions] : [],
-              url: issue?.url ?? null,
-              unread: issue === null,
-            },
     });
   }
   rows.sort((a, b) => b.score - a.score || a.updatedAt - b.updatedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -904,18 +747,6 @@ export function rowDetail(row: BridgeRow): string {
   } else {
     parts.push("No open pull request");
   }
-  if (row.jira) {
-    if (row.jira.unread) {
-      parts.push(`${row.jira.key}. Jira status unread`);
-    } else {
-      const bits = [row.jira.key];
-      if (row.jira.status) bits.push(row.jira.status);
-      if (row.jira.assignee) bits.push(row.jira.assignee);
-      if (row.jira.sprint) bits.push(row.jira.sprint);
-      if (row.jira.fixVersions.length > 0) bits.push(row.jira.fixVersions.join(", "));
-      parts.push(bits.join(". "));
-    }
-  }
   if (row.reasons.length > 0) parts.push(row.reasons.map((reason) => reason.text).join(". "));
   return parts.join(". ");
 }
@@ -925,7 +756,6 @@ export function rowWord(row: BridgeRow): string | undefined {
   if (code === "failing-ci") return "failing";
   if (code === "changes-requested") return "changes";
   if (code === "review-waiting") return "review";
-  if (code === "jira-out-of-sync") return "jira";
   if (row.pull?.checks === "pending") return "pending";
   return undefined;
 }
@@ -933,7 +763,7 @@ export function rowWord(row: BridgeRow): string | undefined {
 export function rowTone(row: BridgeRow): "danger" | "warn" | "captain" | "busy" | "ok" | "idle" {
   const code = row.reasons[0]?.code;
   if (code === "failing-ci") return "danger";
-  if (code === "changes-requested" || code === "jira-out-of-sync") return "warn";
+  if (code === "changes-requested") return "warn";
   if (code === "review-waiting") return "captain";
   if (row.pull?.checks === "pending") return "busy";
   if (row.pull?.checks === "passed") return "ok";
