@@ -2,9 +2,10 @@
  * Attention ranking for PR Tracker.
  *
  * Grounded in Infinitary (infinitary-labs/infinitary-apps):
- * - A row is one open pull request from `forge.changes`. A task only ever
- *   shows beside the pull request it pairs with; a task with no open pull
- *   request is not a row.
+ * - A row is one open pull request from `forge.changes` that pairs with a
+ *   task, so a press on any row opens its task. A pull request with no task
+ *   is not a row: Infinitary opens no web address from a panel, so that row
+ *   could open nothing. A task with no open pull request is not a row either.
  * - `tasks.board` lists open and underway work plus recently closed rows.
  *   Board statuses are `open`, `active`, `done`, and `dropped`
  *   (`PanelTaskRow`). Any of them but `dropped` may pair with a pull request.
@@ -121,18 +122,18 @@ export type RowTask = {
   cardId: string | null;
 };
 
-/** One open pull request, with the task it pairs with when there is one. */
+/** One open pull request, with the task it pairs with. */
 export type BridgeRow = {
   /** The pull request's id, `pullId`. */
   id: string;
   /** The pull request's title. */
   title: string;
-  /** The paired task's project, else the project whose repository it is, else the repository. */
+  /** The paired task's project, else the repository. */
   projectName: string;
   score: number;
   reasons: AttentionReason[];
   updatedAt: number;
-  task: RowTask | null;
+  task: RowTask;
   pull: {
     id: string;
     number: number;
@@ -633,26 +634,6 @@ function scoreOf(reasons: readonly AttentionReason[], rank: readonly Signal[]): 
   return reasons.reduce((best, reason) => Math.max(best, signalWeight(rank, reason.code)), 0);
 }
 
-/** The paired task's project, else every project whose repository the pull request is in. */
-function projectIdsOf(pull: BridgePull, task: BridgeTask | null, projects: readonly BridgeProject[]): string[] {
-  if (task) return [task.projectId];
-  return projects
-    .filter((project) => {
-      const name = project.repoName?.trim() ?? "";
-      return name.length > 0 && reposAlign({ repoName: name }, pull);
-    })
-    .map((project) => project.id);
-}
-
-/**
- * The project switches speak for a pull request only through a project that
- * claims it. One that no project claims follows the repository switches alone.
- */
-function projectsInScope(ids: readonly string[], settings: TrackerSettings): boolean {
-  if (settings.projects === null || ids.length === 0) return true;
-  return ids.some((id) => projectCovered(id, settings.projects));
-}
-
 export function pullsInScope(pulls: readonly BridgePull[], settings: TrackerSettings): BridgePull[] {
   return pulls.filter((pull) => {
     if (!settings.includeDrafts && pull.draft) return false;
@@ -678,9 +659,9 @@ export function collectBridge(board: BridgeBoard, options: CollectOptions = {}):
   const rows: BridgeRow[] = [];
   for (const pull of pullsInScope(board.pulls, settings)) {
     const id = pullId(pull);
-    const task = taskOf.get(id) ?? null;
-    const projectIds = projectIdsOf(pull, task, board.projects);
-    if (!projectsInScope(projectIds, settings)) continue;
+    const task = taskOf.get(id);
+    if (!task) continue;
+    if (settings.projects !== null && !projectCovered(task.projectId, settings.projects)) continue;
     const fact = facts.get(id) ?? emptyFacts();
     const reasons = attentionFor({
       checks: pull.checks,
@@ -693,22 +674,20 @@ export function collectBridge(board: BridgeBoard, options: CollectOptions = {}):
       settings,
     });
     const updatedAt = pull.updatedAt ? Date.parse(pull.updatedAt) : Number.NaN;
-    const project = projectIds[0];
+    const project = task.projectId;
     rows.push({
       id,
       title: pull.title,
       projectName: project ? (names.get(project) ?? project) : pull.project,
       score: scoreOf(reasons, settings.rank),
       reasons,
-      updatedAt: Number.isNaN(updatedAt) ? (task?.updatedAt ?? now) : updatedAt,
-      task: task
-        ? {
-            id: task.id,
-            key: task.key,
-            title: task.title,
-            cardId: task.waitingCardId?.trim() ? task.waitingCardId : null,
-          }
-        : null,
+      updatedAt: Number.isNaN(updatedAt) ? task.updatedAt : updatedAt,
+      task: {
+        id: task.id,
+        key: task.key,
+        title: task.title,
+        cardId: task.waitingCardId?.trim() ? task.waitingCardId : null,
+      },
       pull: {
         id,
         number: pull.number,
@@ -775,7 +754,7 @@ export function rowDetail(row: BridgeRow): string {
   parts.push(
     `${draft}${row.pull.label}. ${reviewWords(row.pull.review)}. ${mergeWords(row.pull.mergeable, row.pull.mergeableState)}. ${checkWords(row.pull)}`,
   );
-  parts.push(row.task ? `Task ${row.task.key}: ${row.task.title}` : "No task");
+  parts.push(`Task ${row.task.key}: ${row.task.title}`);
   if (row.reasons.length > 0) parts.push(row.reasons.map((reason) => reason.text).join(". "));
   return parts.join(". ");
 }
@@ -825,21 +804,4 @@ export function isOpenableHref(value: string): boolean {
   if (/\s/.test(value)) return false;
   const scheme = "https:";
   return value.startsWith(scheme) && value.slice(scheme.length).startsWith("//");
-}
-
-/**
- * What a press on a row does. A row with a task opens the task. A row with
- * no task copies its pull request's address: Infinitary opens no web address
- * from a panel, because the frame turns a press on a link into a `link`
- * message and a panel's host has no handler for it.
- */
-export type RowPress =
-  | { kind: "open-task"; task: RowTask }
-  | { kind: "copy-address"; address: string }
-  | { kind: "none" };
-
-export function rowPress(row: BridgeRow): RowPress {
-  if (row.task) return { kind: "open-task", task: row.task };
-  if (isOpenableHref(row.pull.url)) return { kind: "copy-address", address: row.pull.url };
-  return { kind: "none" };
 }

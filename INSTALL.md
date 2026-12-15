@@ -50,9 +50,9 @@ A tree with a top-level `runbook.json` takes guidance admission instead of panel
 
 The consent card names two reads, the store, and one integration action.
 
-From `tasks.board` the panel reads your tasks, to show each pull request's task beside it. A task with no open pull request is not listed. The window's project focus is not applied. A tap on a row with a task uses `point.showCard` when the task has a waiting card, then `point.openTask`. A tap on a row with no task copies its pull request's address, because Infinitary does not open a web address from a panel.
+From `tasks.board` the panel reads your tasks, to pair each pull request with its task. Only a pull request with a task is listed, and a task with no open pull request is not. The window's project focus is not applied. A tap on a row uses `point.showCard` when the task has a waiting card, then `point.openTask`.
 
-From `forge.changes` the panel lists your open pull requests, one row each: number, address, draft, and the checks rollup the host already read. The address is what a tap on a row with no task copies.
+From `forge.changes` the panel reads your open pull requests: number, title, draft, and the checks rollup the host already read. Each one that pairs with a task is a row.
 
 GitHub `read` fills what that row does not carry: review, mergeability, the head branch when the title was not enough to join the pull request, and the names of checks the rollup already marks failing or pending. It is a GET of one REST path. It never writes.
 

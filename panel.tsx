@@ -13,7 +13,6 @@ import {
   pullsToRead,
   readUnexposedPullFacts,
   rowDetail,
-  rowPress,
   rowTone,
   rowWord,
   type BridgePull,
@@ -42,12 +41,10 @@ import {
 
 /**
  * A tap opens the row's task the way a Tasks row does. A waiting card comes
- * forward first (`point.showCard`); otherwise `point.openTask`. A row with no
- * task has nothing in the app to open: a tap copies its address (`rowPress`).
+ * forward first (`point.showCard`); otherwise `point.openTask`.
  */
 async function openRow(point: PanelProps["point"], row: BridgeRow): Promise<void> {
   const task = row.task;
-  if (!task) return;
   if (task.cardId) {
     const shown = await point.showCard(task.cardId);
     if (shown) return;
@@ -55,9 +52,9 @@ async function openRow(point: PanelProps["point"], row: BridgeRow): Promise<void
   await point.openTask(task.id);
 }
 
-/** The row "Open next" opens: the first that needs you and has a task, else the first with a task. */
+/** The row "Open next" opens: the first that needs you, else the first row. */
 function nextToOpen(rows: readonly BridgeRow[], attention: readonly BridgeRow[]): BridgeRow | undefined {
-  return attention.find((row) => row.task) ?? rows.find((row) => row.task);
+  return attention[0] ?? rows[0];
 }
 
 function adaptTask(task: PanelTaskRow): BridgeTask {
@@ -96,6 +93,8 @@ function shaOf(body: unknown): string | null {
   return typeof sha === "string" ? sha : null;
 }
 
+const EMPTY = "No pull request with a task in view";
+
 function toneLabel(row: BridgeRow): string {
   const tone = rowTone(row);
   if (tone === "danger") return "Checks failing";
@@ -105,36 +104,6 @@ function toneLabel(row: BridgeRow): string {
   if (tone === "ok") return "Checks passed";
   return "Nothing waiting";
 }
-
-/**
- * Puts an address on the clipboard, from the captain's own press. The app
- * lets only its own window write the clipboard through `navigator.clipboard`,
- * so this copies as the app's frame bridge does, with `execCommand("copy")`,
- * which needs the press's user activation. The `copy` listener puts the
- * address in place of a selection.
- */
-function copyAddress(address: string): boolean {
-  let carried = false;
-  const carry = (event: ClipboardEvent) => {
-    if (!event.clipboardData) return;
-    event.clipboardData.setData("text/plain", address);
-    event.preventDefault();
-    carried = true;
-  };
-  document.addEventListener("copy", carry, true);
-  try {
-    return document.execCommand("copy") && carried;
-  } catch {
-    return false;
-  } finally {
-    document.removeEventListener("copy", carry, true);
-  }
-}
-
-/** How long a row says it copied its address, in milliseconds. */
-const COPIED_SHOWN_MS = 4000;
-
-const PRESS_TO_COPY = "Press to copy its address";
 
 function Gear() {
   return (
@@ -292,19 +261,6 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
   >({});
   const [githubNote, setGithubNote] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [copied, setCopied] = useState<{ id: string; ok: boolean } | null>(null);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showCopied = (id: string, ok: boolean) => {
-    if (copiedTimer.current) clearTimeout(copiedTimer.current);
-    setCopied({ id, ok });
-    copiedTimer.current = setTimeout(() => setCopied(null), COPIED_SHOWN_MS);
-  };
-  useEffect(
-    () => () => {
-      if (copiedTimer.current) clearTimeout(copiedTimer.current);
-    },
-    [],
-  );
   const integrationsRef = useRef(integrations);
   integrationsRef.current = integrations;
   const settingsRef = useRef(settings);
@@ -391,14 +347,7 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     }
     const summary = attentionSummary(attention.length);
     rail.summarize([{ text: summary.text, strong: summary.strong }]);
-    rail.refuse(
-      "open-next",
-      rows.length === 0
-        ? "No pull request in view"
-        : nextToOpen(rows, attention)
-          ? null
-          : "No pull request in view has a task to open",
-    );
+    rail.refuse("open-next", rows.length === 0 ? EMPTY : null);
   }, [rail, rows, attention]);
 
   useEffect(() => asks.subscribe((button) => {
@@ -494,49 +443,30 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
       ) : null}
       {githubNote ? <Empty>{githubNote}</Empty> : null}
       {rows.length === 0 ? (
-        <Empty>No pull request in view</Empty>
+        <Empty>{EMPTY}</Empty>
       ) : (
-        rows.map((row) => {
-          const press = rowPress(row);
-          const detail = press.kind === "copy-address" ? `${rowDetail(row)}. ${PRESS_TO_COPY}` : rowDetail(row);
-          const copy = copied?.id === row.id ? copied : null;
-          return (
-            <div key={row.id}>
-              <Row
-                title={row.title}
-                tone={rowTone(row)}
-                toneLabel={toneLabel(row)}
-                word={rowWord(row)}
-                trailing={row.task ? row.task.key : copy ? (copy.ok ? "Copied" : "Not copied") : undefined}
-                selected={row.task ? view.shownTaskId === row.task.id : false}
-                rest={detail}
-                ariaLabel={`${row.pull.label}. ${row.title}. ${detail}`}
-                onClick={
-                  press.kind === "open-task"
-                    ? () => {
-                        void openRow(point, row);
-                      }
-                    : press.kind === "copy-address"
-                      ? () => showCopied(row.id, copyAddress(press.address))
-                      : undefined
-                }
-              />
-              <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: "var(--text-xs)",
-                    color: "var(--fg-2)",
-                    overflowWrap: "anywhere",
-                    userSelect: "text",
-                  }}
-                >
-                  {copy && !copy.ok ? row.pull.url : row.pull.label}
-                </span>
-              </div>
+        rows.map((row) => (
+          <div key={row.id}>
+            <Row
+              title={row.title}
+              tone={rowTone(row)}
+              toneLabel={toneLabel(row)}
+              word={rowWord(row)}
+              trailing={row.task.key}
+              selected={view.shownTaskId === row.task.id}
+              rest={rowDetail(row)}
+              ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
+              onClick={() => {
+                void openRow(point, row);
+              }}
+            />
+            <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--fg-2)" }}>
+                {row.pull.label}
+              </span>
             </div>
-          );
-        })
+          </div>
+        ))
       )}
       {githubNote ? (
         <Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>
