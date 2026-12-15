@@ -365,6 +365,8 @@ describe("ranking", () => {
       meter.map((row) => row.pull.number),
       [12, 20, 30, 60],
     );
+    const other = collect({ ...defaultSettings(), projects: ["p2"], repos: null });
+    assert.equal(other.some((row) => row.pull.number === 60), false);
   });
 
   it("lets only the repository switches leave out a pull request no project claims", () => {
