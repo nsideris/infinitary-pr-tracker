@@ -24,9 +24,9 @@ GitLab, GitHub Enterprise, and Bitbucket are separate connections. This panel de
 
 To pin a commit or a tag, add it after a hash, as Daydream does:
 
-> Add the panel from https://github.com/nsideris/infinitary-pr-tracker#v1.2.0
+> Add the panel from https://github.com/nsideris/infinitary-pr-tracker#v1.2.1
 
-The manifest version is `1.2.0`. A tag of that name is not published by this repository until you create one.
+The manifest version is `1.2.1`. A tag of that name is not published by this repository until you create one.
 
 A folder on your computer and an npm package are the other sources the installer accepts. The git address is the shareable one.
 
@@ -50,9 +50,9 @@ A tree with a top-level `runbook.json` takes guidance admission instead of panel
 
 The consent card names two reads, the store, and one integration action.
 
-From `tasks.board` the panel reads your tasks, to show each pull request's task beside it. A task with no open pull request is not listed. The window's project focus is not applied. A tap on a row with a task uses `point.showCard` when the task has a waiting card, then `point.openTask`. A row with no task is an `a[href]` to its pull request, so a tap opens the page.
+From `tasks.board` the panel reads your tasks, to show each pull request's task beside it. A task with no open pull request is not listed. The window's project focus is not applied. A tap on a row with a task uses `point.showCard` when the task has a waiting card, then `point.openTask`. A tap on a row with no task copies its pull request's address, because Infinitary does not open a web address from a panel.
 
-From `forge.changes` the panel lists your open pull requests, one row each: number, link, draft, and the checks rollup the host already read. The link is an address on that row. A click is the frame's link gesture, which opens it in the browser.
+From `forge.changes` the panel lists your open pull requests, one row each: number, address, draft, and the checks rollup the host already read. The address is what a tap on a row with no task copies.
 
 GitHub `read` fills what that row does not carry: review, mergeability, the head branch when the title was not enough to join the pull request, and the names of checks the rollup already marks failing or pending. It is a GET of one REST path. It never writes.
 

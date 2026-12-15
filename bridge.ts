@@ -826,3 +826,20 @@ export function isOpenableHref(value: string): boolean {
   const scheme = "https:";
   return value.startsWith(scheme) && value.slice(scheme.length).startsWith("//");
 }
+
+/**
+ * What a press on a row does. A row with a task opens the task. A row with
+ * no task copies its pull request's address: Infinitary opens no web address
+ * from a panel, because the frame turns a press on a link into a `link`
+ * message and a panel's host has no handler for it.
+ */
+export type RowPress =
+  | { kind: "open-task"; task: RowTask }
+  | { kind: "copy-address"; address: string }
+  | { kind: "none" };
+
+export function rowPress(row: BridgeRow): RowPress {
+  if (row.task) return { kind: "open-task", task: row.task };
+  if (isOpenableHref(row.pull.url)) return { kind: "copy-address", address: row.pull.url };
+  return { kind: "none" };
+}

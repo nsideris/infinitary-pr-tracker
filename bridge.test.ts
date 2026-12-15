@@ -15,6 +15,7 @@ import {
   pullsToRead,
   readUnexposedPullFacts,
   rowDetail,
+  rowPress,
   rowTone,
   rowWord,
   summarizeReviews,
@@ -357,6 +358,32 @@ describe("ranking", () => {
     assert.equal(byNumber.get(60)?.projectName, "Meter");
     assert.match(rowDetail(byNumber.get(60)!), /No task/);
     assert.equal(rows.some((row) => row.task?.key === "APP-1"), false);
+  });
+
+  // Pressing #203, a pull request with no task under Needs you, opened
+  // nothing: Infinitary opens no web address from a panel. Since 1.2.1 that
+  // press copies the pull request's address, and a row with a task still opens the task.
+  it("copies the address of a pull request with no task, and opens the task of one that has it", () => {
+    const address = href("github.com/acme/meter/pull/203");
+    const rows = collectBridge(
+      {
+        projects: board().projects,
+        tasks: [task()],
+        pulls: [
+          pull(),
+          pull({ number: 203, label: "#203", title: "Upgrade to .NET 10.0 and update NuGet packages", url: address, checks: "failed" }),
+          pull({ number: 204, label: "#204", title: "Bump the lint rules", url: "javascript:alert(1)" }),
+        ],
+      },
+      { now: NOW },
+    );
+    const byNumber = new Map(rows.map((row) => [row.pull.number, row]));
+    assert.deepEqual(rowPress(byNumber.get(203)!), { kind: "copy-address", address });
+    assert.deepEqual(rowPress(byNumber.get(12)!), {
+      kind: "open-task",
+      task: { id: "t1", key: "APP-4", title: "Ship the gate", cardId: null },
+    });
+    assert.deepEqual(rowPress(byNumber.get(204)!), { kind: "none" });
   });
 
   it("keeps a pull request in its task's project, else in the project whose repository it is", () => {

@@ -1,12 +1,11 @@
 import type { PanelForgeChange, PanelProps, PanelTaskBoard, PanelTaskRow } from "@infinitary/contracts";
-import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch, useRestLabel } from "@infinitary/ui";
+import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch } from "@infinitary/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collectBridge,
   factsFromReads,
   githubReadPath,
   githubReadsNeeded,
-  isOpenableHref,
   needsAttention,
   attentionSummary,
   parseGatewayAnswer,
@@ -14,6 +13,7 @@ import {
   pullsToRead,
   readUnexposedPullFacts,
   rowDetail,
+  rowPress,
   rowTone,
   rowWord,
   type BridgePull,
@@ -43,7 +43,7 @@ import {
 /**
  * A tap opens the row's task the way a Tasks row does. A waiting card comes
  * forward first (`point.showCard`); otherwise `point.openTask`. A row with no
- * task has nothing in the app to open: its pull request link opens the page.
+ * task has nothing in the app to open: a tap copies its address (`rowPress`).
  */
 async function openRow(point: PanelProps["point"], row: BridgeRow): Promise<void> {
   const task = row.task;
@@ -106,62 +106,35 @@ function toneLabel(row: BridgeRow): string {
   return "Nothing waiting";
 }
 
-function LinkText({ href, label }: { href: string; label: string }) {
-  if (!isOpenableHref(href)) return <span>{label}</span>;
-  return (
-    <a
-      href={href}
-      style={{
-        fontFamily: "var(--font-mono)",
-        fontSize: "var(--text-xs)",
-        color: "var(--fg-2)",
-      }}
-    >
-      {label}
-    </a>
-  );
+/**
+ * Puts an address on the clipboard, from the captain's own press. The app
+ * lets only its own window write the clipboard through `navigator.clipboard`,
+ * so this copies as the app's frame bridge does, with `execCommand("copy")`,
+ * which needs the press's user activation. The `copy` listener puts the
+ * address in place of a selection.
+ */
+function copyAddress(address: string): boolean {
+  let carried = false;
+  const carry = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", address);
+    event.preventDefault();
+    carried = true;
+  };
+  document.addEventListener("copy", carry, true);
+  try {
+    return document.execCommand("copy") && carried;
+  } catch {
+    return false;
+  } finally {
+    document.removeEventListener("copy", carry, true);
+  }
 }
 
-/**
- * A row whose pull request pairs with no task. `Row` with no `onClick` is a
- * display row and drops `rest` and `ariaLabel`, so the row sits inside its
- * pull request's link, which carries both: a tap opens the page, and resting
- * on it reads the same detail a task row reads.
- */
-function PullRow({ row }: { row: BridgeRow }) {
-  const detail = rowDetail(row);
-  const rest = useRestLabel(detail, { fact: true });
-  const [hover, setHover] = useState(false);
-  const openable = isOpenableHref(row.pull.url);
-  const body = (
-    <Row
-      title={row.title}
-      tone={rowTone(row)}
-      toneLabel={toneLabel(row)}
-      word={rowWord(row)}
-      style={openable ? { cursor: "pointer", background: hover ? "var(--bg-3)" : "transparent" } : undefined}
-    />
-  );
-  if (!openable) return <div {...rest}>{body}</div>;
-  return (
-    <a
-      href={row.pull.url}
-      {...rest}
-      onPointerEnter={(event) => {
-        rest.onPointerEnter(event);
-        setHover(true);
-      }}
-      onPointerLeave={(event) => {
-        rest.onPointerLeave(event);
-        setHover(false);
-      }}
-      aria-label={`${row.pull.label}. ${row.title}. ${detail}`}
-      style={{ display: "block", color: "inherit", textDecoration: "none", borderRadius: "var(--radius-s)" }}
-    >
-      {body}
-    </a>
-  );
-}
+/** How long a row says it copied its address, in milliseconds. */
+const COPIED_SHOWN_MS = 4000;
+
+const PRESS_TO_COPY = "Press to copy its address";
 
 function Gear() {
   return (
@@ -319,6 +292,19 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
   >({});
   const [githubNote, setGithubNote] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const [copied, setCopied] = useState<{ id: string; ok: boolean } | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showCopied = (id: string, ok: boolean) => {
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    setCopied({ id, ok });
+    copiedTimer.current = setTimeout(() => setCopied(null), COPIED_SHOWN_MS);
+  };
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
   const integrationsRef = useRef(integrations);
   integrationsRef.current = integrations;
   const settingsRef = useRef(settings);
@@ -510,30 +496,47 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
       {rows.length === 0 ? (
         <Empty>No pull request in view</Empty>
       ) : (
-        rows.map((row) => (
-          <div key={row.id}>
-            {row.task ? (
+        rows.map((row) => {
+          const press = rowPress(row);
+          const detail = press.kind === "copy-address" ? `${rowDetail(row)}. ${PRESS_TO_COPY}` : rowDetail(row);
+          const copy = copied?.id === row.id ? copied : null;
+          return (
+            <div key={row.id}>
               <Row
                 title={row.title}
                 tone={rowTone(row)}
                 toneLabel={toneLabel(row)}
                 word={rowWord(row)}
-                trailing={row.task.key}
-                selected={view.shownTaskId === row.task.id}
-                rest={rowDetail(row)}
-                ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
-                onClick={() => {
-                  void openRow(point, row);
-                }}
+                trailing={row.task ? row.task.key : copy ? (copy.ok ? "Copied" : "Not copied") : undefined}
+                selected={row.task ? view.shownTaskId === row.task.id : false}
+                rest={detail}
+                ariaLabel={`${row.pull.label}. ${row.title}. ${detail}`}
+                onClick={
+                  press.kind === "open-task"
+                    ? () => {
+                        void openRow(point, row);
+                      }
+                    : press.kind === "copy-address"
+                      ? () => showCopied(row.id, copyAddress(press.address))
+                      : undefined
+                }
               />
-            ) : (
-              <PullRow row={row} />
-            )}
-            <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
-              <LinkText href={row.pull.url} label={row.pull.label} />
+              <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: "var(--text-xs)",
+                    color: "var(--fg-2)",
+                    overflowWrap: "anywhere",
+                    userSelect: "text",
+                  }}
+                >
+                  {copy && !copy.ok ? row.pull.url : row.pull.label}
+                </span>
+              </div>
             </div>
-          </div>
-        ))
+          );
+        })
       )}
       {githubNote ? (
         <Button variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>
