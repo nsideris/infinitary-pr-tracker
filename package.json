@@ -1,0 +1,11 @@
+{
+  "name": "github-jira-bridge",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "lint": "node scripts/lint.mjs",
+    "test": "node --experimental-strip-types --test bridge.test.ts",
+    "check": "npm run lint && npm test"
+  }
+}
