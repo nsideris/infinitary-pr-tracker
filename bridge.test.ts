@@ -271,12 +271,11 @@ describe("ranking", () => {
     const rows = collect();
     assert.deepEqual(
       rows.map((row) => row.pull.number),
-      [12, 50, 20, 30, 60],
+      [12, 50, 20, 30],
     );
     assert.equal(rows[0]?.reasons[0]?.code, "failing-ci");
     assert.equal(rows[2]?.reasons[0]?.code, "changes-requested");
     assert.equal(rows[3]?.reasons[0]?.code, "review-waiting");
-    assert.equal(rows[4]?.score, 0);
     assert.match(rowDetail(rows[0]!), /Checks failing: lint/);
     assert.equal(rowWord(rows[0]!), "failing");
     assert.equal(rowTone(rows[0]!), "danger");
@@ -345,43 +344,45 @@ describe("ranking", () => {
     );
   });
 
-  // Since 1.2.0 a row is an open pull request: the list never shows a task
-  // that has no open pull request, and shows a pull request that pairs with no task.
   it("lists each open pull request beside its task, and never a task on its own", () => {
     const rows = collect();
     const byNumber = new Map(rows.map((row) => [row.pull.number, row]));
     assert.equal(byNumber.get(12)?.title, "APP-4 Ship the gate");
-    assert.equal(byNumber.get(12)?.task?.key, "APP-4");
+    assert.equal(byNumber.get(12)?.task.key, "APP-4");
     assert.match(rowDetail(byNumber.get(12)!), /Task APP-4: Ship the gate/);
-    assert.equal(byNumber.get(60)?.task, null);
-    assert.equal(byNumber.get(60)?.projectName, "Meter");
-    assert.match(rowDetail(byNumber.get(60)!), /No task/);
-    assert.equal(rows.some((row) => row.task?.key === "APP-1"), false);
+    assert.equal(rows.some((row) => row.task.key === "APP-1"), false);
   });
 
-  it("keeps a pull request in its task's project, else in the project whose repository it is", () => {
+  it("keeps a pull request in its task's project", () => {
     const meter = collect({ ...defaultSettings(), projects: ["p1"], repos: null });
     assert.deepEqual(
       meter.map((row) => row.pull.number),
-      [12, 20, 30, 60],
+      [12, 20, 30],
     );
-    const other = collect({ ...defaultSettings(), projects: ["p2"], repos: null });
-    assert.equal(other.some((row) => row.pull.number === 60), false);
   });
 
-  it("lets only the repository switches leave out a pull request no project claims", () => {
+  // Pressing #203 under Needs you, a pull request with no task, opened
+  // nothing: Infinitary opens no web address from a panel. The captain asked
+  // for the list to show only pull requests with a task, so since 1.2.1 one
+  // with no task is never a row and never counts as needing you.
+  it("lists no pull request that pairs with no task, whatever the switches select", () => {
     const loose = {
       projects: board().projects,
-      tasks: [],
-      pulls: [pull({ number: 70, label: "#70", project: "acme/docs", title: "Fix a typo in the guide" })],
+      tasks: [task()],
+      pulls: [
+        pull(),
+        pull({ number: 203, label: "#203", title: "Upgrade to .NET 10.0 and update NuGet packages", checks: "failed" }),
+        pull({ number: 70, label: "#70", project: "acme/docs", title: "Fix a typo in the guide" }),
+      ],
     };
-    const otherProject = collectBridge(loose, { now: NOW, settings: { ...defaultSettings(), projects: ["p2"] } });
+    const everything = collectBridge(loose, { now: NOW });
     assert.deepEqual(
-      otherProject.map((row) => row.projectName),
-      ["acme/docs"],
+      everything.map((row) => row.pull.number),
+      [12],
     );
-    const meterRepo = collectBridge(loose, { now: NOW, settings: { ...defaultSettings(), repos: ["acme/meter"] } });
-    assert.equal(meterRepo.length, 0);
+    assert.equal(everything.filter((row) => row.score > 0).length, 0);
+    const docs = collectBridge(loose, { now: NOW, settings: { ...defaultSettings(), repos: ["acme/docs"] } });
+    assert.equal(docs.length, 0);
   });
 
   it("opens only an https address the frame may carry", () => {

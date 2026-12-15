@@ -1,6 +1,6 @@
 # PR Tracker
 
-Your open pull requests, in one list, each with the Infinitary task it belongs to when there is one. A task with no open pull request is not listed. Failing checks, a review that asked for changes, and a review that has been waiting come first. The collapsed header counts how many need you, using the signals and the coverage you set in the panel.
+Your open pull requests that belong to an Infinitary task, in one list, each beside its task. A pull request with no task is not listed, and neither is a task with no open pull request. Failing checks, a review that asked for changes, and a review that has been waiting come first. The collapsed header counts how many need you, using the signals and the coverage you set in the panel.
 
 This repository is a panel in the same shape as [Decision Queue](https://github.com/nsideris/infinitary-decision-queue) and [Daydream](https://github.com/albertc71/daydream-panel): `manifest.json`, `panel.tsx`, and the files beside them. Infinitary compiles it. There is no stylesheet of its own. The list is `MicroLabel`, `Row`, `Empty`, `Button`, `Switch`, `Input`, and `IconButton` from `@infinitary/ui`.
 
@@ -14,7 +14,7 @@ Ask Infinitary to add the panel from this repository's git address:
 
 > Add the panel from https://github.com/nsideris/infinitary-pr-tracker
 
-Infinitary fetches the files, checks them, and asks you once before it adds the panel. To pin a release, add its tag to the address, such as `#v1.2.0`.
+Infinitary fetches the files, checks them, and asks you once before it adds the panel. To pin a release, add its tag to the address, such as `#v1.2.1`.
 
 A root `runbook.json` is not in this repository. Infinitary treats a tree that has one as guidance rather than as a panel, so the files here would not be compiled as a panel.
 
@@ -28,11 +28,11 @@ Ask Infinitary to remove the panel by its id: "remove my panel infinitary-pr-tra
 
 ## What it does
 
-- **One row per open pull request.** Every open pull request in `forge.changes` is a row, unless settings limit the projects or repositories or leave drafts out. A task is never a row of its own: it shows beside the pull request it pairs with, and a pull request that pairs with no task still shows. Tasks come from `tasks.board`; any task but a `dropped` one may pair, including recently closed rows the board includes. The window's project focus is not applied.
+- **One row per open pull request with a task.** An open pull request in `forge.changes` is a row when it pairs with a task, unless settings limit the projects or repositories or leave drafts out. A task is never a row of its own: it shows beside the pull request it pairs with. A pull request that pairs with no task is not listed, because a tap on it could open nothing. Tasks come from `tasks.board`; any task but a `dropped` one may pair, including recently closed rows the board includes. The window's project focus is not applied.
 - **The host's pull request.** `forge.changes` is the captain's open pull requests: number, label, title, page, draft, and the checks rollup (`passed`, `failed`, `pending`, `none`). The task card already shows one task's pull request and its failed checks on the fact strip. This panel is the cross-task list, not a second copy of that strip. It does not list pull requests again from GitHub.
 - **Review, mergeability, and check names.** `PanelForgeChange` does not carry those. For a github.com pull request the panel calls GitHub's `read` action: the pull request, its reviews, and, only when the host rollup is `failed` or `pending`, the check runs' names. If the row already carries a review, mergeable, or check names, those reads are skipped. At most eight pull requests per refresh. Drafts are skipped while Include draft pull requests is off.
-- **A count while collapsed.** The header says `1 needs you`, `4 need you`, or `None need you`, counting only the signals that are on, only inside the projects and repositories you kept, and only after the review-wait threshold. Until the board and the pull requests have both arrived, the header says nothing.
-- **Open the task.** On a row with a task, a tap calls `point.showCard` when the task has a `waitingCardId`, then `point.openTask`. A row with no task is its pull request's link: a tap opens the page, and resting on it reads the same detail. The pull request label is an `a[href]` under every row. A frame opens that address through the host. Open next goes to the first row that needs you and has a task, otherwise the first row with a task.
+- **A count while collapsed.** The header says `1 needs you`, `4 need you`, or `None need you`, counting only pull requests with a task, only the signals that are on, only inside the projects and repositories you kept, and only after the review-wait threshold. Until the board and the pull requests have both arrived, the header says nothing.
+- **Open the task.** A tap on a row calls `point.showCard` when the task has a `waitingCardId`, then `point.openTask`. Resting on a row reads its detail. Infinitary does not open a web address from a panel: its frame turns a press on a link into a message that a panel's host does not handle, so a link in a panel does nothing. That is why a pull request with no task is not listed. Open next goes to the first row that needs you, otherwise the first row.
 
 The panel never writes to GitHub. The manifest names GitHub's `read` action only.
 
@@ -40,7 +40,7 @@ The panel never writes to GitHub. The manifest names GitHub's `read` action only
 
 No screenshot is included. The panel is drawn by Infinitary, and this repository was not opened inside the app.
 
-Collapsed, the host header keeps the title and replaces the quiet summary with the attention count. Expanded, a gear at the top opens Settings. The list is a `Needs you` label with that count, then one row per open pull request: a dot, the pull request's title, one word when a signal is on (`failing`, `changes`, `review`, or `pending`), and the key of its task when it has one. Resting on a row reads the project, the pull request, the review, mergeability, the check names, and its task or `No task`. The pull request label under the row is the link. An empty list is one line, "No pull request in view".
+Collapsed, the host header keeps the title and replaces the quiet summary with the attention count. Expanded, a gear at the top opens Settings. The list is a `Needs you` label with that count, then one row per open pull request with a task: a dot, the pull request's title, one word when a signal is on (`failing`, `changes`, `review`, or `pending`), and the key of its task. Resting on a row reads the project, the pull request, the review, mergeability, the check names, and its task. The pull request label sits under the row as text. An empty list is one line, "No pull request with a task in view".
 
 ## Settings
 
@@ -60,7 +60,7 @@ Rank is the order of the weights. The first signal weighs 300, the next 200, the
 
 All projects and repositories leaves both lists unset, so a project that appears later is included. Turning that off selects every project and repository visible now. Uncheck the ones to leave out. Checking every box again returns to all.
 
-A pull request belongs to its task's project. With no task, it belongs to every project whose repository it is in. A pull request that no project claims follows only the repository switches. Unchecking every box shows no rows.
+A pull request belongs to its task's project. Unchecking every box shows no rows.
 
 Drafts stay out of the list's pull requests until Include draft pull requests is on. A draft still does not count as review waiting: it is not waiting on a review yet. Failing checks and changes requested do count when that signal is on.
 

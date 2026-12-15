@@ -1,12 +1,11 @@
 import type { PanelForgeChange, PanelProps, PanelTaskBoard, PanelTaskRow } from "@infinitary/contracts";
-import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch, useRestLabel } from "@infinitary/ui";
+import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch } from "@infinitary/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collectBridge,
   factsFromReads,
   githubReadPath,
   githubReadsNeeded,
-  isOpenableHref,
   needsAttention,
   attentionSummary,
   parseGatewayAnswer,
@@ -42,12 +41,10 @@ import {
 
 /**
  * A tap opens the row's task the way a Tasks row does. A waiting card comes
- * forward first (`point.showCard`); otherwise `point.openTask`. A row with no
- * task has nothing in the app to open: its pull request link opens the page.
+ * forward first (`point.showCard`); otherwise `point.openTask`.
  */
 async function openRow(point: PanelProps["point"], row: BridgeRow): Promise<void> {
   const task = row.task;
-  if (!task) return;
   if (task.cardId) {
     const shown = await point.showCard(task.cardId);
     if (shown) return;
@@ -55,9 +52,9 @@ async function openRow(point: PanelProps["point"], row: BridgeRow): Promise<void
   await point.openTask(task.id);
 }
 
-/** The row "Open next" opens: the first that needs you and has a task, else the first with a task. */
+/** The row "Open next" opens: the first that needs you, else the first row. */
 function nextToOpen(rows: readonly BridgeRow[], attention: readonly BridgeRow[]): BridgeRow | undefined {
-  return attention.find((row) => row.task) ?? rows.find((row) => row.task);
+  return attention[0] ?? rows[0];
 }
 
 function adaptTask(task: PanelTaskRow): BridgeTask {
@@ -96,6 +93,8 @@ function shaOf(body: unknown): string | null {
   return typeof sha === "string" ? sha : null;
 }
 
+const EMPTY = "No pull request with a task in view";
+
 function toneLabel(row: BridgeRow): string {
   const tone = rowTone(row);
   if (tone === "danger") return "Checks failing";
@@ -104,63 +103,6 @@ function toneLabel(row: BridgeRow): string {
   if (tone === "busy") return "Checks pending";
   if (tone === "ok") return "Checks passed";
   return "Nothing waiting";
-}
-
-function LinkText({ href, label }: { href: string; label: string }) {
-  if (!isOpenableHref(href)) return <span>{label}</span>;
-  return (
-    <a
-      href={href}
-      style={{
-        fontFamily: "var(--font-mono)",
-        fontSize: "var(--text-xs)",
-        color: "var(--fg-2)",
-      }}
-    >
-      {label}
-    </a>
-  );
-}
-
-/**
- * A row whose pull request pairs with no task. `Row` with no `onClick` is a
- * display row and drops `rest` and `ariaLabel`, so the row sits inside its
- * pull request's link, which carries both: a tap opens the page, and resting
- * on it reads the same detail a task row reads.
- */
-function PullRow({ row }: { row: BridgeRow }) {
-  const detail = rowDetail(row);
-  const rest = useRestLabel(detail, { fact: true });
-  const [hover, setHover] = useState(false);
-  const openable = isOpenableHref(row.pull.url);
-  const body = (
-    <Row
-      title={row.title}
-      tone={rowTone(row)}
-      toneLabel={toneLabel(row)}
-      word={rowWord(row)}
-      style={openable ? { cursor: "pointer", background: hover ? "var(--bg-3)" : "transparent" } : undefined}
-    />
-  );
-  if (!openable) return <div {...rest}>{body}</div>;
-  return (
-    <a
-      href={row.pull.url}
-      {...rest}
-      onPointerEnter={(event) => {
-        rest.onPointerEnter(event);
-        setHover(true);
-      }}
-      onPointerLeave={(event) => {
-        rest.onPointerLeave(event);
-        setHover(false);
-      }}
-      aria-label={`${row.pull.label}. ${row.title}. ${detail}`}
-      style={{ display: "block", color: "inherit", textDecoration: "none", borderRadius: "var(--radius-s)" }}
-    >
-      {body}
-    </a>
-  );
 }
 
 function Gear() {
@@ -405,14 +347,7 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     }
     const summary = attentionSummary(attention.length);
     rail.summarize([{ text: summary.text, strong: summary.strong }]);
-    rail.refuse(
-      "open-next",
-      rows.length === 0
-        ? "No pull request in view"
-        : nextToOpen(rows, attention)
-          ? null
-          : "No pull request in view has a task to open",
-    );
+    rail.refuse("open-next", rows.length === 0 ? EMPTY : null);
   }, [rail, rows, attention]);
 
   useEffect(() => asks.subscribe((button) => {
@@ -508,29 +443,27 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
       ) : null}
       {githubNote ? <Empty>{githubNote}</Empty> : null}
       {rows.length === 0 ? (
-        <Empty>No pull request in view</Empty>
+        <Empty>{EMPTY}</Empty>
       ) : (
         rows.map((row) => (
           <div key={row.id}>
-            {row.task ? (
-              <Row
-                title={row.title}
-                tone={rowTone(row)}
-                toneLabel={toneLabel(row)}
-                word={rowWord(row)}
-                trailing={row.task.key}
-                selected={view.shownTaskId === row.task.id}
-                rest={rowDetail(row)}
-                ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
-                onClick={() => {
-                  void openRow(point, row);
-                }}
-              />
-            ) : (
-              <PullRow row={row} />
-            )}
+            <Row
+              title={row.title}
+              tone={rowTone(row)}
+              toneLabel={toneLabel(row)}
+              word={rowWord(row)}
+              trailing={row.task.key}
+              selected={view.shownTaskId === row.task.id}
+              rest={rowDetail(row)}
+              ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
+              onClick={() => {
+                void openRow(point, row);
+              }}
+            />
             <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
-              <LinkText href={row.pull.url} label={row.pull.label} />
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--fg-2)" }}>
+                {row.pull.label}
+              </span>
             </div>
           </div>
         ))
