@@ -2,9 +2,12 @@
  * Attention ranking for PR Tracker.
  *
  * Grounded in Infinitary (infinitary-labs/infinitary-apps):
- * - Live work is a task whose status is `open` or `active`. `done` and
- *   `dropped` are the other board statuses (`PanelTaskRow`).
+ * - A row is one open pull request from `forge.changes`. A task only ever
+ *   shows beside the pull request it pairs with; a task with no open pull
+ *   request is not a row.
  * - `tasks.board` lists open and underway work plus recently closed rows.
+ *   Board statuses are `open`, `active`, `done`, and `dropped`
+ *   (`PanelTaskRow`). Any of them but `dropped` may pair with a pull request.
  *   `forge.changes` lists the captain's open pull requests: host, project,
  *   number, label, title, url, draft, a checks rollup (`passed`, `failed`,
  *   `pending`, `none`), and `updatedAt`. That rollup is the one reading the
@@ -67,7 +70,8 @@ export type BridgeTask = {
   waitingCardId: string | null;
 };
 
-export type BridgeProject = { id: string; name: string };
+/** `repoName` is the project's repository, `owner/name` or a short name, when it has one. */
+export type BridgeProject = { id: string; name: string; repoName?: string | null };
 
 export type CheckRollup = "passed" | "failed" | "pending" | "none";
 
@@ -109,17 +113,27 @@ export type PullFacts = {
 
 export type AttentionReason = { code: AttentionCode; text: string };
 
-export type BridgeRow = {
-  taskId: string;
-  cardId: string | null;
+/** The Infinitary task a row's pull request pairs with. */
+export type RowTask = {
+  id: string;
   key: string;
   title: string;
+  cardId: string | null;
+};
+
+/** One open pull request, with the task it pairs with when there is one. */
+export type BridgeRow = {
+  /** The pull request's id, `pullId`. */
+  id: string;
+  /** The pull request's title. */
+  title: string;
+  /** The paired task's project, else the project whose repository it is, else the repository. */
   projectName: string;
-  status: string;
   score: number;
   reasons: AttentionReason[];
   updatedAt: number;
-  pull: null | {
+  task: RowTask | null;
+  pull: {
     id: string;
     number: number;
     label: string;
@@ -167,10 +181,6 @@ export function emptyFacts(): PullFacts {
 
 export function pullId(pull: Pick<BridgePull, "host" | "project" | "number">): string {
   return `${pull.host.toLowerCase()}/${pull.project}#${pull.number}`;
-}
-
-export function isLive(status: string): boolean {
-  return status === "open" || status === "active";
 }
 
 export function reposAlign(task: Pick<BridgeTask, "repoName">, pull: Pick<BridgePull, "project">): boolean {
@@ -623,10 +633,24 @@ function scoreOf(reasons: readonly AttentionReason[], rank: readonly Signal[]): 
   return reasons.reduce((best, reason) => Math.max(best, signalWeight(rank, reason.code)), 0);
 }
 
-function taskInScope(task: BridgeTask, pull: BridgePull | null, settings: TrackerSettings): boolean {
-  if (!projectCovered(task.projectId, settings.projects)) return false;
-  if (settings.repos === null) return true;
-  return repoCovered(task.repoName, settings.repos) || repoCovered(pull?.project ?? null, settings.repos);
+/** The paired task's project, else every project whose repository the pull request is in. */
+function projectIdsOf(pull: BridgePull, task: BridgeTask | null, projects: readonly BridgeProject[]): string[] {
+  if (task) return [task.projectId];
+  return projects
+    .filter((project) => {
+      const name = project.repoName?.trim() ?? "";
+      return name.length > 0 && reposAlign({ repoName: name }, pull);
+    })
+    .map((project) => project.id);
+}
+
+/**
+ * The project switches speak for a pull request only through a project that
+ * claims it. One that no project claims follows the repository switches alone.
+ */
+function projectsInScope(ids: readonly string[], settings: TrackerSettings): boolean {
+  if (settings.projects === null || ids.length === 0) return true;
+  return ids.some((id) => projectCovered(id, settings.projects));
 }
 
 export function pullsInScope(pulls: readonly BridgePull[], settings: TrackerSettings): BridgePull[] {
@@ -641,61 +665,69 @@ export function collectBridge(board: BridgeBoard, options: CollectOptions = {}):
   const now = options.now ?? Date.now();
   const facts = options.facts ?? new Map<string, PullFacts>();
   const names = new Map(board.projects.map((project) => [project.id, project.name]));
-  const tasks = board.tasks.filter(
-    (task) => task.status !== "dropped" && projectCovered(task.projectId, settings.projects),
-  );
-  const pulls = pullsInScope(board.pulls, settings);
-  const assigned = assignPulls(tasks, pulls, facts);
-  const rows: BridgeRow[] = [];
+  // Pairing sees every pull request and every task but a dropped one, so a
+  // project, repository or draft the settings leave out never hands a pull
+  // request to a different task.
+  const tasks = board.tasks.filter((task) => task.status !== "dropped");
+  const assigned = assignPulls(tasks, board.pulls, facts);
+  const taskOf = new Map<string, BridgeTask>();
   for (const task of tasks) {
-    const pull = assigned.get(task.id) ?? null;
-    if (!taskInScope(task, pull, settings)) continue;
-    const fact = pull ? (facts.get(pullId(pull)) ?? emptyFacts()) : emptyFacts();
-    if (!isLive(task.status) && !(task.status === "done" && pull)) continue;
-    const reasons = pull
-      ? attentionFor({
-          checks: pull.checks,
-          failingChecks: fact.failingChecks,
-          review: fact.review,
-          draft: pull.draft,
-          merged: fact.merged,
-          updatedAt: pull.updatedAt,
-          now,
-          settings,
-        })
-      : [];
-    const updatedAt = pull?.updatedAt ? Date.parse(pull.updatedAt) : task.updatedAt;
+    const pull = assigned.get(task.id);
+    if (pull) taskOf.set(pullId(pull), task);
+  }
+  const rows: BridgeRow[] = [];
+  for (const pull of pullsInScope(board.pulls, settings)) {
+    const id = pullId(pull);
+    const task = taskOf.get(id) ?? null;
+    const projectIds = projectIdsOf(pull, task, board.projects);
+    if (!projectsInScope(projectIds, settings)) continue;
+    const fact = facts.get(id) ?? emptyFacts();
+    const reasons = attentionFor({
+      checks: pull.checks,
+      failingChecks: fact.failingChecks,
+      review: fact.review,
+      draft: pull.draft,
+      merged: fact.merged,
+      updatedAt: pull.updatedAt,
+      now,
+      settings,
+    });
+    const updatedAt = pull.updatedAt ? Date.parse(pull.updatedAt) : Number.NaN;
+    const project = projectIds[0];
     rows.push({
-      taskId: task.id,
-      cardId: task.waitingCardId?.trim() ? task.waitingCardId : null,
-      key: task.key,
-      title: task.title,
-      projectName: names.get(task.projectId) ?? task.projectId,
-      status: task.status,
+      id,
+      title: pull.title,
+      projectName: project ? (names.get(project) ?? project) : pull.project,
       score: scoreOf(reasons, settings.rank),
       reasons,
-      updatedAt: Number.isNaN(updatedAt) ? task.updatedAt : updatedAt,
-      pull: pull
+      updatedAt: Number.isNaN(updatedAt) ? (task?.updatedAt ?? now) : updatedAt,
+      task: task
         ? {
-            id: pullId(pull),
-            number: pull.number,
-            label: pull.label || `#${pull.number}`,
-            url: pull.url,
-            host: pull.host,
-            project: pull.project,
-            draft: pull.draft,
-            checks: pull.checks,
-            review: fact.review,
-            mergeable: fact.mergeable,
-            mergeableState: fact.mergeableState,
-            failingChecks: fact.failingChecks,
-            pendingChecks: fact.pendingChecks,
-            merged: fact.merged,
+            id: task.id,
+            key: task.key,
+            title: task.title,
+            cardId: task.waitingCardId?.trim() ? task.waitingCardId : null,
           }
         : null,
+      pull: {
+        id,
+        number: pull.number,
+        label: pull.label || `#${pull.number}`,
+        url: pull.url,
+        host: pull.host,
+        project: pull.project,
+        draft: pull.draft,
+        checks: pull.checks,
+        review: fact.review,
+        mergeable: fact.mergeable,
+        mergeableState: fact.mergeableState,
+        failingChecks: fact.failingChecks,
+        pendingChecks: fact.pendingChecks,
+        merged: fact.merged,
+      },
     });
   }
-  rows.sort((a, b) => b.score - a.score || a.updatedAt - b.updatedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  rows.sort((a, b) => b.score - a.score || a.updatedAt - b.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return rows;
 }
 
@@ -724,7 +756,7 @@ function mergeWords(mergeable: boolean | null, state: string | null): string {
   return "Mergeability unread";
 }
 
-function checkWords(pull: NonNullable<BridgeRow["pull"]>): string {
+function checkWords(pull: BridgeRow["pull"]): string {
   if (pull.checks === "failed" || pull.failingChecks.length > 0) {
     const names = nameList(pull.failingChecks);
     return names ? `Checks failing: ${names}` : "Checks failing";
@@ -739,14 +771,11 @@ function checkWords(pull: NonNullable<BridgeRow["pull"]>): string {
 
 export function rowDetail(row: BridgeRow): string {
   const parts = [row.projectName];
-  if (row.pull) {
-    const draft = row.pull.draft ? "Draft. " : "";
-    parts.push(
-      `${draft}${row.pull.label}. ${reviewWords(row.pull.review)}. ${mergeWords(row.pull.mergeable, row.pull.mergeableState)}. ${checkWords(row.pull)}`,
-    );
-  } else {
-    parts.push("No open pull request");
-  }
+  const draft = row.pull.draft ? "Draft. " : "";
+  parts.push(
+    `${draft}${row.pull.label}. ${reviewWords(row.pull.review)}. ${mergeWords(row.pull.mergeable, row.pull.mergeableState)}. ${checkWords(row.pull)}`,
+  );
+  parts.push(row.task ? `Task ${row.task.key}: ${row.task.title}` : "No task");
   if (row.reasons.length > 0) parts.push(row.reasons.map((reason) => reason.text).join(". "));
   return parts.join(". ");
 }
@@ -756,7 +785,7 @@ export function rowWord(row: BridgeRow): string | undefined {
   if (code === "failing-ci") return "failing";
   if (code === "changes-requested") return "changes";
   if (code === "review-waiting") return "review";
-  if (row.pull?.checks === "pending") return "pending";
+  if (row.pull.checks === "pending") return "pending";
   return undefined;
 }
 
@@ -765,8 +794,8 @@ export function rowTone(row: BridgeRow): "danger" | "warn" | "captain" | "busy" 
   if (code === "failing-ci") return "danger";
   if (code === "changes-requested") return "warn";
   if (code === "review-waiting") return "captain";
-  if (row.pull?.checks === "pending") return "busy";
-  if (row.pull?.checks === "passed") return "ok";
+  if (row.pull.checks === "pending") return "busy";
+  if (row.pull.checks === "passed") return "ok";
   return "idle";
 }
 
@@ -775,16 +804,16 @@ export const GITHUB_READ_CAP = 8;
 
 export function pullsToRead(
   pulls: readonly BridgePull[],
-  matched: ReadonlySet<string>,
+  shown: ReadonlySet<string>,
   facts: ReadonlyMap<string, PullFacts>,
   cap = GITHUB_READ_CAP,
 ): BridgePull[] {
   const ranked = pulls.filter((pull) => githubReadsNeeded(pull, facts.get(pullId(pull))).length > 0);
   ranked.sort((a, b) => {
     const rank = (pull: BridgePull) => {
-      const matchedBoost = matched.has(pullId(pull)) ? 0 : 2;
+      const shownBoost = shown.has(pullId(pull)) ? 0 : 2;
       const checkBoost = pull.checks === "failed" ? 0 : pull.checks === "pending" ? 1 : 2;
-      return matchedBoost + checkBoost;
+      return shownBoost + checkBoost;
     };
     return rank(a) - rank(b) || a.number - b.number;
   });

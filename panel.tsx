@@ -1,5 +1,5 @@
 import type { PanelForgeChange, PanelProps, PanelTaskBoard, PanelTaskRow } from "@infinitary/contracts";
-import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch } from "@infinitary/ui";
+import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch, useRestLabel } from "@infinitary/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collectBridge,
@@ -41,15 +41,23 @@ import {
 } from "./settings.ts";
 
 /**
- * A tap opens the task the way a Tasks row does. A waiting card comes
- * forward first (`point.showCard`); otherwise `point.openTask`.
+ * A tap opens the row's task the way a Tasks row does. A waiting card comes
+ * forward first (`point.showCard`); otherwise `point.openTask`. A row with no
+ * task has nothing in the app to open: its pull request link opens the page.
  */
 async function openRow(point: PanelProps["point"], row: BridgeRow): Promise<void> {
-  if (row.cardId) {
-    const shown = await point.showCard(row.cardId);
+  const task = row.task;
+  if (!task) return;
+  if (task.cardId) {
+    const shown = await point.showCard(task.cardId);
     if (shown) return;
   }
-  await point.openTask(row.taskId);
+  await point.openTask(task.id);
+}
+
+/** The row "Open next" opens: the first that needs you and has a task, else the first with a task. */
+function nextToOpen(rows: readonly BridgeRow[], attention: readonly BridgeRow[]): BridgeRow | undefined {
+  return attention.find((row) => row.task) ?? rows.find((row) => row.task);
 }
 
 function adaptTask(task: PanelTaskRow): BridgeTask {
@@ -110,6 +118,47 @@ function LinkText({ href, label }: { href: string; label: string }) {
       }}
     >
       {label}
+    </a>
+  );
+}
+
+/**
+ * A row whose pull request pairs with no task. `Row` with no `onClick` is a
+ * display row and drops `rest` and `ariaLabel`, so the row sits inside its
+ * pull request's link, which carries both: a tap opens the page, and resting
+ * on it reads the same detail a task row reads.
+ */
+function PullRow({ row }: { row: BridgeRow }) {
+  const detail = rowDetail(row);
+  const rest = useRestLabel(detail, { fact: true });
+  const [hover, setHover] = useState(false);
+  const openable = isOpenableHref(row.pull.url);
+  const body = (
+    <Row
+      title={row.title}
+      tone={rowTone(row)}
+      toneLabel={toneLabel(row)}
+      word={rowWord(row)}
+      style={openable ? { cursor: "pointer", background: hover ? "var(--bg-3)" : "transparent" } : undefined}
+    />
+  );
+  if (!openable) return <div {...rest}>{body}</div>;
+  return (
+    <a
+      href={row.pull.url}
+      {...rest}
+      onPointerEnter={(event) => {
+        rest.onPointerEnter(event);
+        setHover(true);
+      }}
+      onPointerLeave={(event) => {
+        rest.onPointerLeave(event);
+        setHover(false);
+      }}
+      aria-label={`${row.pull.label}. ${row.title}. ${detail}`}
+      style={{ display: "block", color: "inherit", textDecoration: "none", borderRadius: "var(--radius-s)" }}
+    >
+      {body}
     </a>
   );
 }
@@ -316,7 +365,11 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
       return adaptedPull.pull;
     });
     return {
-      projects: board.projects.map((project) => ({ id: project.id, name: project.name })),
+      projects: board.projects.map((project) => ({
+        id: project.id,
+        name: project.name,
+        repoName: project.repo?.name ?? null,
+      })),
       tasks: board.tasks.map(adaptTask),
       pulls,
       host,
@@ -352,12 +405,19 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     }
     const summary = attentionSummary(attention.length);
     rail.summarize([{ text: summary.text, strong: summary.strong }]);
-    rail.refuse("open-next", rows.length === 0 ? "No pull request in view" : null);
-  }, [rail, rows, attention.length]);
+    rail.refuse(
+      "open-next",
+      rows.length === 0
+        ? "No pull request in view"
+        : nextToOpen(rows, attention)
+          ? null
+          : "No pull request in view has a task to open",
+    );
+  }, [rail, rows, attention]);
 
   useEffect(() => asks.subscribe((button) => {
     if (!rows) return;
-    const next = attention[0] ?? rows[0];
+    const next = nextToOpen(rows, attention);
     if (button === "open-next" && next) void openRow(point, next);
   }), [asks, point, rows, attention]);
 
@@ -373,8 +433,8 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     if (!adapted) return;
     const currentSettings = settingsRef.current;
     const pulls = pullsInScope(adapted.pulls, currentSettings);
-    const matched = new Set((rows ?? []).flatMap((row) => (row.pull ? [row.pull.id] : [])));
-    const wanted = pullsToRead(pulls, matched, facts);
+    const shown = new Set((rows ?? []).map((row) => row.id));
+    const wanted = pullsToRead(pulls, shown, facts);
     if (wanted.length === 0) return;
     let gone = false;
     void (async () => {
@@ -432,7 +492,7 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
     return <SettingsView settings={settings} visible={visible} onChange={save} onClose={() => setSettingsOpen(false)} />;
   }
 
-  const openNext = attention[0] ?? rows[0];
+  const openNext = nextToOpen(rows, attention);
 
   return (
     <div>
@@ -451,25 +511,27 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
         <Empty>No pull request in view</Empty>
       ) : (
         rows.map((row) => (
-          <div key={row.taskId}>
-            <Row
-              title={row.title}
-              tone={rowTone(row)}
-              toneLabel={toneLabel(row)}
-              word={rowWord(row)}
-              trailing={row.key}
-              selected={view.shownTaskId === row.taskId}
-              rest={rowDetail(row)}
-              ariaLabel={`${row.key}. ${row.title}. ${rowDetail(row)}`}
-              onClick={() => {
-                void openRow(point, row);
-              }}
-            />
-            {row.pull ? (
-              <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
-                <LinkText href={row.pull.url} label={row.pull.label} />
-              </div>
-            ) : null}
+          <div key={row.id}>
+            {row.task ? (
+              <Row
+                title={row.title}
+                tone={rowTone(row)}
+                toneLabel={toneLabel(row)}
+                word={rowWord(row)}
+                trailing={row.task.key}
+                selected={view.shownTaskId === row.task.id}
+                rest={rowDetail(row)}
+                ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
+                onClick={() => {
+                  void openRow(point, row);
+                }}
+              />
+            ) : (
+              <PullRow row={row} />
+            )}
+            <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
+              <LinkText href={row.pull.url} label={row.pull.label} />
+            </div>
           </div>
         ))
       )}

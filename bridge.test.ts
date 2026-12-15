@@ -158,7 +158,7 @@ describe("github reads", () => {
     assert.equal(githubReadPath(pull({ host: "gitlab.com" }), "pull", null), null);
   });
 
-  it("caps reads and prefers a matched failing pull request", () => {
+  it("caps reads and prefers a shown failing pull request", () => {
     const pulls = [
       pull({ number: 1, checks: "passed" }),
       pull({ number: 2, checks: "failed" }),
@@ -176,7 +176,7 @@ describe("ranking", () => {
   function board() {
     return {
       projects: [
-        { id: "p1", name: "Meter" },
+        { id: "p1", name: "Meter", repoName: "meter" },
         { id: "p2", name: "Other" },
       ],
       tasks: [
@@ -213,6 +213,13 @@ describe("ranking", () => {
           project: "acme/other",
           checks: "failed",
           updatedAt: new Date(NOW - DAY).toISOString(),
+        }),
+        pull({
+          number: 60,
+          label: "#60",
+          title: "Update the README",
+          checks: "passed",
+          updatedAt: new Date(NOW - 2 * DAY).toISOString(),
         }),
       ],
     };
@@ -263,8 +270,8 @@ describe("ranking", () => {
   it("orders failing checks, then changes, then a long review", () => {
     const rows = collect();
     assert.deepEqual(
-      rows.map((row) => row.key),
-      ["APP-4", "APP-8", "APP-5", "APP-3", "APP-1", "APP-7"],
+      rows.map((row) => row.pull.number),
+      [12, 50, 20, 30, 60],
     );
     assert.equal(rows[0]?.reasons[0]?.code, "failing-ci");
     assert.equal(rows[2]?.reasons[0]?.code, "changes-requested");
@@ -285,22 +292,22 @@ describe("ranking", () => {
       ...defaultSettings(),
       rank: ["review-waiting", "changes-requested", "failing-ci"],
     });
-    assert.equal(reversed[0]?.key, "APP-3");
-    assert.ok((reversed[0]?.score ?? 0) > (reversed.find((row) => row.key === "APP-4")?.score ?? 0));
+    assert.equal(reversed[0]?.pull.number, 30);
+    assert.ok((reversed[0]?.score ?? 0) > (reversed.find((row) => row.pull.number === 12)?.score ?? 0));
 
     const quiet = collect(setSignal(defaultSettings(), "failing-ci", false));
-    assert.equal(quiet.find((row) => row.key === "APP-4")?.score, 0);
+    assert.equal(quiet.find((row) => row.pull.number === 12)?.score, 0);
     assert.equal(quiet.filter((row) => row.score > 0).length, 2);
   });
 
   it("uses the wait threshold and leaves drafts out until asked", () => {
     const fresh = collect(setReviewWaitHours(defaultSettings(), 24 * 7));
-    assert.equal(fresh.find((row) => row.key === "APP-3")?.score, 0);
+    assert.equal(fresh.find((row) => row.pull.number === 30)?.score, 0);
 
     const soon = collect(setReviewWaitHours(defaultSettings(), 1));
-    assert.equal(soon.find((row) => row.key === "APP-3")?.reasons[0]?.code, "review-waiting");
+    assert.equal(soon.find((row) => row.pull.number === 30)?.reasons[0]?.code, "review-waiting");
 
-    assert.equal(collect().find((row) => row.key === "APP-7")?.pull, null);
+    assert.equal(collect().some((row) => row.pull.number === 40), false);
     const attached = collectBridge(board(), {
       now: NOW,
       settings: setIncludeDrafts(defaultSettings(), true),
@@ -319,8 +326,8 @@ describe("ranking", () => {
         ],
       ]),
     });
-    const drafted = attached.find((row) => row.key === "APP-7");
-    assert.equal(drafted?.pull?.number, 40);
+    const drafted = attached.find((row) => row.pull.number === 40);
+    assert.equal(drafted?.task?.key, "APP-7");
     assert.equal(drafted?.reasons.some((reason) => reason.code === "review-waiting"), false);
     assert.equal(drafted?.reasons[0]?.code, "failing-ci");
   });
@@ -328,14 +335,53 @@ describe("ranking", () => {
   it("limits the list to the selected project or repository", () => {
     const oneProject = collect({ ...defaultSettings(), projects: ["p2"], repos: null });
     assert.deepEqual(
-      oneProject.map((row) => row.key),
-      ["APP-8"],
+      oneProject.map((row) => row.pull.number),
+      [50],
     );
     const oneRepo = collect({ ...defaultSettings(), projects: null, repos: ["acme/other"] });
     assert.deepEqual(
-      oneRepo.map((row) => row.key),
-      ["APP-8"],
+      oneRepo.map((row) => row.pull.number),
+      [50],
     );
+  });
+
+  // Since 1.2.0 a row is an open pull request: the list never shows a task
+  // that has no open pull request, and shows a pull request that pairs with no task.
+  it("lists each open pull request beside its task, and never a task on its own", () => {
+    const rows = collect();
+    const byNumber = new Map(rows.map((row) => [row.pull.number, row]));
+    assert.equal(byNumber.get(12)?.title, "APP-4 Ship the gate");
+    assert.equal(byNumber.get(12)?.task?.key, "APP-4");
+    assert.match(rowDetail(byNumber.get(12)!), /Task APP-4: Ship the gate/);
+    assert.equal(byNumber.get(60)?.task, null);
+    assert.equal(byNumber.get(60)?.projectName, "Meter");
+    assert.match(rowDetail(byNumber.get(60)!), /No task/);
+    assert.equal(rows.some((row) => row.task?.key === "APP-1"), false);
+  });
+
+  it("keeps a pull request in its task's project, else in the project whose repository it is", () => {
+    const meter = collect({ ...defaultSettings(), projects: ["p1"], repos: null });
+    assert.deepEqual(
+      meter.map((row) => row.pull.number),
+      [12, 20, 30, 60],
+    );
+    const other = collect({ ...defaultSettings(), projects: ["p2"], repos: null });
+    assert.equal(other.some((row) => row.pull.number === 60), false);
+  });
+
+  it("lets only the repository switches leave out a pull request no project claims", () => {
+    const loose = {
+      projects: board().projects,
+      tasks: [],
+      pulls: [pull({ number: 70, label: "#70", project: "acme/docs", title: "Fix a typo in the guide" })],
+    };
+    const otherProject = collectBridge(loose, { now: NOW, settings: { ...defaultSettings(), projects: ["p2"] } });
+    assert.deepEqual(
+      otherProject.map((row) => row.projectName),
+      ["acme/docs"],
+    );
+    const meterRepo = collectBridge(loose, { now: NOW, settings: { ...defaultSettings(), repos: ["acme/meter"] } });
+    assert.equal(meterRepo.length, 0);
   });
 
   it("opens only an https address the frame may carry", () => {
