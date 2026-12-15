@@ -107,7 +107,15 @@ declare module "@infinitary/contracts" {
 }
 
 declare module "@infinitary/ui" {
-  import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+  import type {
+    ButtonHTMLAttributes,
+    CSSProperties,
+    FocusEvent,
+    InputHTMLAttributes,
+    KeyboardEvent,
+    PointerEvent,
+    ReactNode,
+  } from "react";
 
   export function MicroLabel(props: { children?: ReactNode; count?: number | string }): ReactNode;
   export function Empty(props: { children?: ReactNode }): ReactNode;
@@ -121,6 +129,7 @@ declare module "@infinitary/ui" {
     rest?: string;
     ariaLabel?: string;
     onClick?: () => void;
+    style?: CSSProperties;
   }): ReactNode;
   export function Button(
     props: ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -144,6 +153,18 @@ declare module "@infinitary/ui" {
       onSend?: () => void;
     },
   ): ReactNode;
+  /** The app's label on rest, the pointer's or the keyboard's: spread on the element the words describe. */
+  export function useRestLabel(
+    words: string | undefined,
+    options?: { keys?: string; fact?: boolean },
+  ): {
+    ref: (node: HTMLElement | null) => void;
+    onPointerEnter: (event: PointerEvent<HTMLElement>) => void;
+    onPointerLeave: (event: PointerEvent<HTMLElement>) => void;
+    onFocus: (event: FocusEvent<HTMLElement>) => void;
+    onBlur: (event: FocusEvent<HTMLElement>) => void;
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+  };
   export function Switch(props: {
     checked?: boolean;
     onChange?: (checked: boolean) => void;

@@ -1,5 +1,5 @@
 import type { PanelForgeChange, PanelProps, PanelTaskBoard, PanelTaskRow } from "@infinitary/contracts";
-import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch } from "@infinitary/ui";
+import { Button, Empty, IconButton, Input, MicroLabel, Row, Switch, useRestLabel } from "@infinitary/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collectBridge,
@@ -118,6 +118,47 @@ function LinkText({ href, label }: { href: string; label: string }) {
       }}
     >
       {label}
+    </a>
+  );
+}
+
+/**
+ * A row whose pull request pairs with no task. `Row` with no `onClick` is a
+ * display row and drops `rest` and `ariaLabel`, so the row sits inside its
+ * pull request's link, which carries both: a tap opens the page, and resting
+ * on it reads the same detail a task row reads.
+ */
+function PullRow({ row }: { row: BridgeRow }) {
+  const detail = rowDetail(row);
+  const rest = useRestLabel(detail, { fact: true });
+  const [hover, setHover] = useState(false);
+  const openable = isOpenableHref(row.pull.url);
+  const body = (
+    <Row
+      title={row.title}
+      tone={rowTone(row)}
+      toneLabel={toneLabel(row)}
+      word={rowWord(row)}
+      style={openable ? { cursor: "pointer", background: hover ? "var(--bg-3)" : "transparent" } : undefined}
+    />
+  );
+  if (!openable) return <div {...rest}>{body}</div>;
+  return (
+    <a
+      href={row.pull.url}
+      {...rest}
+      onPointerEnter={(event) => {
+        rest.onPointerEnter(event);
+        setHover(true);
+      }}
+      onPointerLeave={(event) => {
+        rest.onPointerLeave(event);
+        setHover(false);
+      }}
+      aria-label={`${row.pull.label}. ${row.title}. ${detail}`}
+      style={{ display: "block", color: "inherit", textDecoration: "none", borderRadius: "var(--radius-s)" }}
+    >
+      {body}
     </a>
   );
 }
@@ -471,23 +512,23 @@ export default function Panel({ reads, rail, point, asks, view, store, integrati
       ) : (
         rows.map((row) => (
           <div key={row.id}>
-            <Row
-              title={row.title}
-              tone={rowTone(row)}
-              toneLabel={toneLabel(row)}
-              word={rowWord(row)}
-              trailing={row.task?.key}
-              selected={row.task !== null && view.shownTaskId === row.task.id}
-              rest={rowDetail(row)}
-              ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
-              onClick={
-                row.task
-                  ? () => {
-                      void openRow(point, row);
-                    }
-                  : undefined
-              }
-            />
+            {row.task ? (
+              <Row
+                title={row.title}
+                tone={rowTone(row)}
+                toneLabel={toneLabel(row)}
+                word={rowWord(row)}
+                trailing={row.task.key}
+                selected={view.shownTaskId === row.task.id}
+                rest={rowDetail(row)}
+                ariaLabel={`${row.pull.label}. ${row.title}. ${rowDetail(row)}`}
+                onClick={() => {
+                  void openRow(point, row);
+                }}
+              />
+            ) : (
+              <PullRow row={row} />
+            )}
             <div style={{ display: "flex", gap: 12, padding: "0 6px 4px 20px" }}>
               <LinkText href={row.pull.url} label={row.pull.label} />
             </div>

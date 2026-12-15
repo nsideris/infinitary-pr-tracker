@@ -50,7 +50,7 @@ A tree with a top-level `runbook.json` takes guidance admission instead of panel
 
 The consent card names two reads, the store, and one integration action.
 
-From `tasks.board` the panel reads your tasks, to show each pull request's task beside it. A task with no open pull request is not listed. The window's project focus is not applied. A tap on a row with a task uses `point.showCard` when the task has a waiting card, then `point.openTask`.
+From `tasks.board` the panel reads your tasks, to show each pull request's task beside it. A task with no open pull request is not listed. The window's project focus is not applied. A tap on a row with a task uses `point.showCard` when the task has a waiting card, then `point.openTask`. A row with no task is an `a[href]` to its pull request, so a tap opens the page.
 
 From `forge.changes` the panel lists your open pull requests, one row each: number, link, draft, and the checks rollup the host already read. The link is an address on that row. A click is the frame's link gesture, which opens it in the browser.
 
